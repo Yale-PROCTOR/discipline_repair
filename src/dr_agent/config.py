@@ -33,3 +33,6 @@ class RunConfig(BaseModel):
     agent_timeout_s: float = Field(default=900.0, gt=0)
     build_timeout_s: float = Field(default=600.0, gt=0)
     test_timeout_s: float = Field(default=600.0, gt=0)
+
+    instrument_timeout_s: float = Field(default=900.0, gt=0)
+    """Covers a full instrumentation pass: a rewriting build, then the run."""

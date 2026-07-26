@@ -19,14 +19,8 @@ class WorkspaceError(RuntimeError):
     """The output destination is unusable."""
 
 
-def prepare_workspace(source: Path, destination: Path) -> Path:
-    """Copy the input project to `destination` and return it."""
-    if not (source / "Cargo.toml").exists():
-        raise WorkspaceError(f"no Cargo.toml in input project: {source}")
-
-    if destination.exists() and any(destination.iterdir()):
-        raise WorkspaceError(f"output destination is not empty: {destination}")
-
+def stage_copy(source: Path, destination: Path) -> None:
+    """Copy a project tree, materialising symlinks and dropping build output."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(
         source,
@@ -35,6 +29,17 @@ def prepare_workspace(source: Path, destination: Path) -> Path:
         ignore=shutil.ignore_patterns(*_EXCLUDED_FROM_COPY),
         dirs_exist_ok=True,
     )
+
+
+def prepare_workspace(source: Path, destination: Path) -> Path:
+    """Copy the input project to `destination` and return it."""
+    if not (source / "Cargo.toml").exists():
+        raise WorkspaceError(f"no Cargo.toml in input project: {source}")
+
+    if destination.exists() and any(destination.iterdir()):
+        raise WorkspaceError(f"output destination is not empty: {destination}")
+
+    stage_copy(source, destination)
     logger.info("prepared workspace %s from %s", destination, source)
     return destination
 

@@ -8,11 +8,7 @@ from dr_agent.models import AgentRun, InstrumentationReport, TestResult
 
 @runtime_checkable
 class Instrumentation(Protocol):
-    """Instruments a project, exercises it, and reports negative-offset sites.
-
-    The real tool is an external CLI emitting JSON; it has not been delivered and
-    its schema is only partly known.  `ReplayInstrumentation` stands in for it.
-    """
+    """Instruments a project, exercises it, and reports negative-offset sites."""
 
     name: str
 

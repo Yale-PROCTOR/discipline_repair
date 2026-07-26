@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from dr_agent.command import run_command
 from dr_agent.models import InstrumentationReport, Occurrence
 
 logger = logging.getLogger(__name__)
@@ -84,41 +83,3 @@ class ReplayInstrumentation:
         self._calls += 1
         logger.debug("replaying report %d for %s", index, project)
         return self._reports[index]
-
-
-class CliInstrumentation:
-    """Invokes the external instrumentation CLI.
-
-    Unimplemented in the sense that the tool does not exist yet: the invocation
-    shape below is a placeholder, and `argv_template` exists so it can be corrected
-    from configuration once the real contract is known, without touching callers.
-    """
-
-    name = "cli"
-
-    def __init__(
-        self,
-        argv_template: Sequence[str] = ("dr-instrument", "--json", "{project}"),
-        *,
-        timeout_s: float = 900.0,
-    ) -> None:
-        self._argv_template = tuple(argv_template)
-        self._timeout_s = timeout_s
-
-    def report(self, project: Path) -> InstrumentationReport:
-        argv = [
-            str(project) if part == "{project}" else part
-            for part in self._argv_template
-        ]
-        result = run_command(argv, cwd=project, timeout_s=self._timeout_s)
-        if not result.ok:
-            raise InstrumentationError(
-                f"instrumentation failed (exit {result.exit_code}): {result.output}"
-            )
-        try:
-            payload = json.loads(result.stdout)
-        except json.JSONDecodeError as error:
-            raise InstrumentationError(
-                f"instrumentation emitted invalid JSON: {error}"
-            ) from error
-        return parse_report(payload)

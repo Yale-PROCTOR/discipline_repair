@@ -6,8 +6,9 @@ import sys
 from pathlib import Path
 
 from dr_agent import agents
+from dr_agent.analyzer import DEFAULT_RUN_ARGV, PtrOffsetAnalyzer
 from dr_agent.config import RunConfig
-from dr_agent.instrument import CliInstrumentation, ReplayInstrumentation
+from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
 from dr_agent.ports import Instrumentation
@@ -49,6 +50,19 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="REPORT",
         help="replay these reports instead of running the instrumentation tool",
     )
+    parser.add_argument(
+        "--analyzer-root",
+        type=Path,
+        default=None,
+        help="ptr_offset_analyzer checkout (default: the vendored copy)",
+    )
+    parser.add_argument(
+        "--instrument-run",
+        nargs="+",
+        default=list(DEFAULT_RUN_ARGV),
+        metavar="ARG",
+        help="command exercising the instrumented project; {manifest} is substituted",
+    )
     parser.add_argument("--max-iterations", type=int, default=6)
     parser.add_argument("--verbose", action="store_true")
     return parser
@@ -73,7 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     instrumentation: Instrumentation = (
         ReplayInstrumentation.from_files(args.replay)
         if args.replay
-        else CliInstrumentation()
+        else PtrOffsetAnalyzer(
+            args.analyzer_root,
+            run_argv=args.instrument_run,
+            timeout_s=config.instrument_timeout_s,
+        )
     )
 
     result = run_repair(
