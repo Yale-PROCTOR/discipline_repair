@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dr_agent.instrument import (
+    InstrumentationError,
+    ReplayInstrumentation,
+    load_report,
+    parse_report,
+)
+from dr_agent.models import InstrumentationReport, Occurrence
+
+ENTRY = {"file": "src/lib.rs", "span": 81, "value": -558}
+
+
+class TestParsing:
+    """The tool is undelivered, so parsing is forgiving on purpose."""
+
+    def test_bare_list(self) -> None:
+        assert len(parse_report([ENTRY]).occurrences) == 1
+
+    def test_object_with_occurrences(self) -> None:
+        report = parse_report({"occurrences": [ENTRY], "tool_version": "0.1"})
+        assert len(report.occurrences) == 1
+        assert report.raw is not None
+        assert report.raw["tool_version"] == "0.1"
+
+    def test_renamed_container_key_still_parses(self) -> None:
+        """A rename upstream should not take us out entirely."""
+        assert len(parse_report({"findings": [ENTRY]}).occurrences) == 1
+
+    def test_empty_report(self) -> None:
+        assert parse_report({"occurrences": []}).is_clean
+
+    def test_object_without_any_list_is_an_error(self) -> None:
+        with pytest.raises(InstrumentationError, match="no occurrence list"):
+            parse_report({"tool_version": "0.1"})
+
+    def test_unsupported_payload_is_an_error(self) -> None:
+        with pytest.raises(InstrumentationError, match="unsupported"):
+            parse_report("not a report")
+
+    def test_load_from_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "report.json"
+        path.write_text(json.dumps({"occurrences": [ENTRY]}))
+        assert len(load_report(path).occurrences) == 1
+
+
+class TestReplay:
+    def test_advances_through_the_sequence(self, tmp_path: Path) -> None:
+        first = InstrumentationReport(occurrences=(Occurrence.model_validate(ENTRY),))
+        replay = ReplayInstrumentation([first, InstrumentationReport()])
+        assert not replay.report(tmp_path).is_clean
+        assert replay.report(tmp_path).is_clean
+
+    def test_last_report_is_sticky(self, tmp_path: Path) -> None:
+        """A single report models 'nothing changed': a failed repair looks like this."""
+        only = InstrumentationReport(occurrences=(Occurrence.model_validate(ENTRY),))
+        replay = ReplayInstrumentation([only])
+        for _ in range(3):
+            assert not replay.report(tmp_path).is_clean
+        assert replay.calls == 3
+
+    def test_rejects_an_empty_script(self) -> None:
+        with pytest.raises(ValueError, match="at least one report"):
+            ReplayInstrumentation([])
+
+    def test_from_files(self, tmp_path: Path) -> None:
+        path = tmp_path / "a.json"
+        path.write_text(json.dumps([ENTRY]))
+        replay = ReplayInstrumentation.from_files([path])
+        assert len(replay.report(tmp_path).occurrences) == 1

@@ -1,0 +1,234 @@
+"""End-to-end loop behaviour, driven entirely by fakes.
+
+No container, no coding agent, no instrumentation tool, no cargo: `cargo.build` is
+the only thing stubbed, and git runs for real so checkpoint and revert are
+genuinely exercised.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from dr_agent import cargo
+from dr_agent.agents import FakeAgentBinary
+from dr_agent.config import RunConfig
+from dr_agent.instrument import ReplayInstrumentation
+from dr_agent.loop import run_repair
+from dr_agent.models import (
+    BuildResult,
+    InstrumentationReport,
+    Occurrence,
+    TestOutcome,
+    TestResult,
+)
+from dr_agent.testrunner import ScriptedTestRunner
+
+PASSING = [TestResult(outcome=TestOutcome.PASSED)]
+FAILING = [TestResult(outcome=TestOutcome.FAILED, detail="vector 2 mismatch")]
+
+
+def report(*spans: int) -> InstrumentationReport:
+    return InstrumentationReport(
+        occurrences=tuple(
+            Occurrence.model_validate(
+                {
+                    "file": "src/lib.rs",
+                    "span": span,
+                    "value": -558,
+                    "function": "dequantize_granule",
+                }
+            )
+            for span in spans
+        )
+    )
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    project = tmp_path / "input"
+    (project / "src").mkdir(parents=True)
+    (project / "Cargo.toml").write_text("[package]\nname = 'bench'\n")
+    (project / "src" / "lib.rs").write_text("// original\n")
+    return project
+
+
+@pytest.fixture
+def config(source: Path, tmp_path: Path) -> RunConfig:
+    return RunConfig(rust_project=source, output=tmp_path / "out", max_iterations=4)
+
+
+@pytest.fixture
+def passing_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        cargo, "build", lambda project, **_: BuildResult(ok=True, exit_code=0)
+    )
+
+
+@pytest.fixture
+def failing_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        cargo,
+        "build",
+        lambda project, **_: BuildResult(
+            ok=False, exit_code=101, output="error[E0308]"
+        ),
+    )
+
+
+def edits(text: str) -> Callable[[Path], None]:
+    """An agent stand-in that rewrites the source file."""
+
+    def effect(workspace: Path) -> None:
+        (workspace / "src" / "lib.rs").write_text(text)
+
+    return effect
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestConvergence:
+    def test_stops_once_the_report_is_clean(self, config: RunConfig) -> None:
+        agent = FakeAgentBinary(edits("// repaired\n"))
+        result = run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report(81), report()]),
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.repaired_all
+        assert len(result.iterations) == 1
+        assert result.iterations[0].verdict is not None
+        assert result.iterations[0].verdict.accepted
+
+    def test_accepted_repair_persists_in_the_workspace(self, config: RunConfig) -> None:
+        run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report(81), report()]),
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert (config.output / "src" / "lib.rs").read_text() == "// repaired\n"
+
+    def test_a_clean_baseline_does_no_work(self, config: RunConfig) -> None:
+        agent = FakeAgentBinary()
+        result = run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report()]),
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.iterations == ()
+        assert agent.prompts == []
+
+    def test_multiple_targets_are_repaired_in_turn(self, config: RunConfig) -> None:
+        result = run_repair(
+            config,
+            instrumentation=ReplayInstrumentation(
+                [report(81, 141), report(141), report()]
+            ),
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.repaired_all
+        assert len(result.iterations) == 2
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestRejection:
+    def test_a_rejected_attempt_is_rolled_back(self, config: RunConfig) -> None:
+        """The next attempt must start from clean code, not a compounding bad edit."""
+        run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report(81)]),
+            agent=FakeAgentBinary(edits("// a repair that changed nothing\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert (config.output / "src" / "lib.rs").read_text() == "// original\n"
+
+    def test_failing_tests_reject_the_attempt(self, config: RunConfig) -> None:
+        result = run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report(81), report()]),
+            agent=FakeAgentBinary(edits("// broke the semantics\n")),
+            tests=ScriptedTestRunner(FAILING),
+        )
+        assert not result.repaired_all
+        verdict = result.iterations[0].verdict
+        assert verdict is not None and not verdict.accepted
+
+    def test_a_target_is_abandoned_after_its_attempt_budget(
+        self, config: RunConfig
+    ) -> None:
+        """Abandoning frees the remaining budget instead of burning it on one target."""
+        result = run_repair(
+            config.model_copy(update={"max_attempts_per_target": 2}),
+            instrumentation=ReplayInstrumentation([report(81)]),
+            agent=FakeAgentBinary(edits("// no progress\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.unrepaired == ("src/lib.rs::dequantize_granule",)
+        assert len(result.iterations) == 2
+
+    def test_retry_prompt_carries_the_rejection_reason(self, config: RunConfig) -> None:
+        agent = FakeAgentBinary(edits("// no progress\n"))
+        run_repair(
+            config.model_copy(update={"max_attempts_per_target": 2}),
+            instrumentation=ReplayInstrumentation([report(81)]),
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert len(agent.prompts) == 2
+        assert "rejected" in agent.prompts[1]
+        assert "no occurrences resolved" in agent.prompts[1]
+
+
+class TestBuildFailure:
+    def test_tests_are_not_consulted_when_the_build_fails(
+        self, config: RunConfig, failing_build: None
+    ) -> None:
+        del failing_build
+        suite = ScriptedTestRunner(PASSING)
+        result = run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report(81)]),
+            agent=FakeAgentBinary(edits("// does not compile\n")),
+            tests=suite,
+        )
+        assert suite.calls == 0
+        verdict = result.iterations[0].verdict
+        assert verdict is not None
+        assert any("build failed" in reason for reason in verdict.reasons)
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestBudget:
+    def test_iterations_are_bounded(self, config: RunConfig) -> None:
+        result = run_repair(
+            config.model_copy(
+                update={"max_iterations": 1, "max_attempts_per_target": 99}
+            ),
+            instrumentation=ReplayInstrumentation([report(81)]),
+            agent=FakeAgentBinary(edits("// no progress\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert len(result.iterations) == 1
+        assert not result.repaired_all
+
+
+@pytest.mark.usefixtures("passing_build")
+def test_the_input_project_is_never_touched(config: RunConfig, source: Path) -> None:
+    before = {path.relative_to(source): path.read_bytes() for path in _files(source)}
+    run_repair(
+        config,
+        instrumentation=ReplayInstrumentation([report(81), report()]),
+        agent=FakeAgentBinary(edits("// repaired\n")),
+        tests=ScriptedTestRunner(PASSING),
+    )
+    after = {path.relative_to(source): path.read_bytes() for path in _files(source)}
+    assert before == after
+
+
+def _files(root: Path) -> Iterator[Path]:
+    return (path for path in root.rglob("*") if path.is_file())
