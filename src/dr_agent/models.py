@@ -8,16 +8,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-_KNOWN_OCCURRENCE_FIELDS = frozenset({"file", "span", "value", "function"})
+_KNOWN_OCCURRENCE_FIELDS = frozenset({"file", "span", "value", "function", "ordinal"})
 
 
 class Span(BaseModel):
-    """A source range reported by the instrumentation tool.
-
-    The tool is not delivered yet and its span encoding is unspecified, so every
-    plausible shape is accepted and normalised: a scalar offset, a ``[start, end]``
-    pair, a mapping of named fields, or an opaque string we keep verbatim.
-    """
+    """A source range reported by the instrumentation tool."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -69,21 +64,19 @@ def normalise_path(value: Path | str) -> str:
 
 
 class Occurrence(BaseModel):
-    """One concrete negative-offset occurrence observed at runtime.
-
-    The instrumentation report is known to carry ``file``, ``span`` and ``value``
-    plus unspecified additional information.  Unrecognised keys are preserved in
-    `extra` rather than dropped, so a schema addition upstream cannot silently
-    lose evidence.
-    """
+    """One concrete negative-offset occurrence observed at runtime."""
 
     model_config = ConfigDict(frozen=True)
 
     file: Path
     span: Span
     value: int
+
     function: str | None = None
-    """Enclosing function, when the tool supplies it.  We cannot derive it yet."""
+    """Enclosing function, when the report supplies it."""
+
+    ordinal: int = 0
+    """Distinguishes sites sharing a function and a column, so `key()` stays unique."""
 
     extra: dict[str, Any] = Field(default_factory=dict)
 
@@ -105,8 +98,20 @@ class Occurrence(BaseModel):
 
         The same site reporting a different negative value on a later run is still
         the same unrepaired site, so `value` is evidence rather than identity.
+
+        Nor is the line: a repair moves every later site in the file, and keyed on
+        the line those untouched sites would read as newly introduced.  The
+        function and the column survive an edit elsewhere in the file.
         """
-        return f"{normalise_path(self.file)}@{self.span.identity()}"
+        if self.function is None:
+            return f"{normalise_path(self.file)}@{self.span.identity()}"
+
+        parts = [f"fn={self.function}"]
+        if self.span.column is not None:
+            parts.append(f"column={self.span.column}")
+        if self.ordinal:
+            parts.append(f"#{self.ordinal}")
+        return f"{normalise_path(self.file)}@{','.join(parts)}"
 
 
 class InstrumentationReport(BaseModel):
