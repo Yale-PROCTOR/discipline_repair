@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+from dr_agent import agents
+from dr_agent.config import RunConfig
+from dr_agent.instrument import CliInstrumentation, ReplayInstrumentation
+from dr_agent.loop import run_repair
+from dr_agent.models import RunResult
+from dr_agent.ports import Instrumentation
+from dr_agent.testrunner import NullTestRunner
+
+logger = logging.getLogger(__name__)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dr-agent",
+        description="Repair negative pointer offsets in a translated Rust project.",
+    )
+    parser.add_argument(
+        "--rust-project",
+        type=Path,
+        required=True,
+        help="input Rust project (read-only)",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="destination for the repaired project",
+    )
+    parser.add_argument("--test-package", type=Path, default=None)
+    parser.add_argument("--c-project", type=Path, default=None)
+    parser.add_argument(
+        "--agent",
+        default="fake",
+        choices=agents.available(),
+        help="coding agent binary to drive",
+    )
+    parser.add_argument(
+        "--replay",
+        type=Path,
+        nargs="+",
+        default=None,
+        metavar="REPORT",
+        help="replay these reports instead of running the instrumentation tool",
+    )
+    parser.add_argument("--max-iterations", type=int, default=6)
+    parser.add_argument("--verbose", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
+    config = RunConfig(
+        rust_project=args.rust_project,
+        output=args.output,
+        test_package=args.test_package,
+        c_project=args.c_project,
+        agent_binary=args.agent,
+        max_iterations=args.max_iterations,
+    )
+
+    instrumentation: Instrumentation = (
+        ReplayInstrumentation.from_files(args.replay)
+        if args.replay
+        else CliInstrumentation()
+    )
+
+    result = run_repair(
+        config,
+        instrumentation=instrumentation,
+        agent=agents.get_agent(config.agent_binary),
+        tests=NullTestRunner(),
+    )
+
+    _report(result)
+    return 0 if result.repaired_all else 1
+
+
+def _report(result: RunResult) -> None:
+    lines = ""
+
+    lines += f"baseline occurrences: {len(result.baseline.occurrences)}\n"
+    lines += f"remaining occurrences: {len(result.final.occurrences)}\n"
+    lines += f"iterations: {len(result.iterations)}\n"
+
+    for record in result.iterations:
+        index = record.index
+        label = record.target.label
+        verdict = record.verdict
+        status = "accepted" if verdict and verdict.accepted else "rejected"
+        detail = "; ".join(verdict.reasons) if verdict and verdict.reasons else ""
+        lines += f"  {index}. {label}: {status} {detail}\n".rstrip()
+
+    if result.unrepaired:
+        lines += f"unrepaired targets: {', '.join(result.unrepaired)}"
+
+    logger.info(f"Report:\n{lines}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

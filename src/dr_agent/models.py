@@ -1,0 +1,252 @@
+"""Domain models shared by the ports, the policy functions and the loop."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+_KNOWN_OCCURRENCE_FIELDS = frozenset({"file", "span", "value", "function"})
+
+
+class Span(BaseModel):
+    """A source range reported by the instrumentation tool.
+
+    The tool is not delivered yet and its span encoding is unspecified, so every
+    plausible shape is accepted and normalised: a scalar offset, a ``[start, end]``
+    pair, a mapping of named fields, or an opaque string we keep verbatim.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    start: int | None = None
+    end: int | None = None
+    line: int | None = None
+    column: int | None = None
+    raw: str | None = None
+    """Verbatim form, kept whenever the span could not be interpreted structurally."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce(cls, value: Any) -> Any:
+        if isinstance(value, Span):
+            return value
+        if isinstance(value, int):
+            return {"start": value}
+        if isinstance(value, str):
+            return {"raw": value}
+        if isinstance(value, list | tuple):
+            bounds = list(value)
+            if len(bounds) == 2 and all(isinstance(b, int) for b in bounds):
+                return {"start": bounds[0], "end": bounds[1]}
+            return {"raw": repr(value)}
+        return value
+
+    def identity(self) -> str:
+        """A stable string identifying this span across runs.
+
+        Used to match occurrences between the baseline report and later reports,
+        so it must not depend on anything that varies run to run.
+        """
+        if self.raw is not None:
+            return self.raw
+        parts = [
+            f"{name}={getattr(self, name)}"
+            for name in ("start", "end", "line", "column")
+            if getattr(self, name) is not None
+        ]
+        return ",".join(parts) if parts else "?"
+
+
+def normalise_path(value: Path | str) -> str:
+    """Render a source path in a form that compares equal across runs."""
+    text = Path(value).as_posix()
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+class Occurrence(BaseModel):
+    """One concrete negative-offset occurrence observed at runtime.
+
+    The instrumentation report is known to carry ``file``, ``span`` and ``value``
+    plus unspecified additional information.  Unrecognised keys are preserved in
+    `extra` rather than dropped, so a schema addition upstream cannot silently
+    lose evidence.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    file: Path
+    span: Span
+    value: int
+    function: str | None = None
+    """Enclosing function, when the tool supplies it.  We cannot derive it yet."""
+
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _collect_extra(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        payload: dict[str, Any] = dict(value)
+        extra: dict[str, Any] = dict(payload.pop("extra", {}) or {})
+        for key in list(payload):
+            if key not in _KNOWN_OCCURRENCE_FIELDS:
+                extra[key] = payload.pop(key)
+        payload["extra"] = extra
+        return payload
+
+    def key(self) -> str:
+        """Identity of the *site*, independent of the observed value.
+
+        The same site reporting a different negative value on a later run is still
+        the same unrepaired site, so `value` is evidence rather than identity.
+        """
+        return f"{normalise_path(self.file)}@{self.span.identity()}"
+
+
+class InstrumentationReport(BaseModel):
+    """The outcome of instrumenting a project and exercising it with the tests."""
+
+    model_config = ConfigDict(frozen=True)
+
+    occurrences: tuple[Occurrence, ...] = ()
+    raw: dict[str, Any] | None = None
+    """The undecoded report, kept for debugging while the schema is unstable."""
+
+    def keys(self) -> frozenset[str]:
+        return frozenset(occurrence.key() for occurrence in self.occurrences)
+
+    @property
+    def is_clean(self) -> bool:
+        return not self.occurrences
+
+
+class RepairTarget(BaseModel):
+    """A scope handed to the agent in a single invocation.
+
+    The intended unit is one enclosing function.  Until source analysis exists we
+    fall back to file level, so `function` may be absent.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    file: Path
+    function: str | None
+    occurrences: tuple[Occurrence, ...]
+
+    @property
+    def label(self) -> str:
+        where = self.function or "<file>"
+        return f"{normalise_path(self.file)}::{where}"
+
+    def keys(self) -> frozenset[str]:
+        return frozenset(occurrence.key() for occurrence in self.occurrences)
+
+
+class BuildResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    exit_code: int
+    output: str = ""
+
+
+class TestOutcome(StrEnum):
+    __test__ = False  # not a pytest class, despite the name
+
+    PASSED = "passed"
+    FAILED = "failed"
+    UNVERIFIED = "unverified"
+    """No test oracle is configured.  Absence of tests is never treated as a pass."""
+
+
+class TestResult(BaseModel):
+    __test__ = False  # not a pytest class, despite the name
+
+    model_config = ConfigDict(frozen=True)
+
+    outcome: TestOutcome
+    detail: str = ""
+
+    @property
+    def blocks_acceptance(self) -> bool:
+        return self.outcome is TestOutcome.FAILED
+
+
+class AgentRun(BaseModel):
+    """The result of one coding-agent invocation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    binary: str
+    exit_code: int
+    output: str = ""
+    duration_s: float = 0.0
+
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0
+
+
+class GateDecision(StrEnum):
+    ACCEPT = "accept"
+    REJECT = "reject"
+
+
+class GateVerdict(BaseModel):
+    """The authoritative judgement on one repair attempt.
+
+    Produced independently of anything the agent claims about its own work.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    decision: GateDecision
+    build: BuildResult
+    tests: TestResult
+    resolved: tuple[str, ...] = ()
+    """Occurrence keys present before the attempt and absent after."""
+
+    introduced: tuple[str, ...] = ()
+    """Occurrence keys absent before the attempt and present after."""
+
+    reasons: tuple[str, ...] = ()
+    """Why the attempt was rejected.  Empty on acceptance."""
+
+    warnings: tuple[str, ...] = ()
+    """Observations recorded but not grounds for rejection."""
+
+    @property
+    def accepted(self) -> bool:
+        return self.decision is GateDecision.ACCEPT
+
+
+class IterationRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    index: int
+    target: RepairTarget
+    agent: AgentRun | None = None
+    verdict: GateVerdict | None = None
+    note: str = ""
+
+
+class RunResult(BaseModel):
+    """The outcome of a whole discipline-repair run."""
+
+    model_config = ConfigDict(frozen=True)
+
+    baseline: InstrumentationReport
+    final: InstrumentationReport
+    iterations: tuple[IterationRecord, ...] = ()
+    unrepaired: tuple[str, ...] = ()
+    """Labels of targets we gave up on within the iteration budget."""
+
+    @property
+    def repaired_all(self) -> bool:
+        return self.final.is_clean
