@@ -32,11 +32,8 @@ def stage_copy(source: Path, destination: Path) -> None:
     )
 
 
-def prepare_workspace(source: Path, destination: Path) -> Path:
-    """Copy the input project to `destination` and return it."""
-    if not (source / "Cargo.toml").exists():
-        raise WorkspaceError(f"no Cargo.toml in input project: {source}")
-
+def check_destination(destination: Path) -> None:
+    """Refuse a destination holding anything but this run's own artifacts."""
     existing = [
         entry
         for entry in (destination.iterdir() if destination.exists() else ())
@@ -45,8 +42,29 @@ def prepare_workspace(source: Path, destination: Path) -> Path:
     if existing:
         raise WorkspaceError(f"output destination is not empty: {destination}")
 
+
+def prepare_workspace(source: Path, destination: Path) -> Path:
+    """Copy the input project to `destination` and return it."""
+    if not (source / "Cargo.toml").exists():
+        raise WorkspaceError(f"no Cargo.toml in input project: {source}")
+
+    check_destination(destination)
     stage_copy(source, destination)
     logger.info("prepared workspace %s from %s", destination, source)
+    return destination
+
+
+def deliver(workspace: Path, destination: Path) -> Path:
+    """Copy the finished project out of the workspace, leaving build output behind."""
+    destination.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        workspace,
+        destination,
+        symlinks=False,
+        ignore=shutil.ignore_patterns("target"),
+        dirs_exist_ok=True,
+    )
+    logger.info("delivered the repaired project to %s", destination)
     return destination
 
 

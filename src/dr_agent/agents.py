@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import logging
+import re
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -12,6 +14,50 @@ from dr_agent.ports import AgentBinary
 logger = logging.getLogger(__name__)
 
 PROMPT_PLACEHOLDER = "{prompt}"
+WORKSPACE_PLACEHOLDER = "{workspace}"
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_MAX_NOTES = 3
+_NOTE_LENGTH = 200
+
+
+def summarise_events(output: str) -> str:
+    """Condense an agent's JSON event stream into one line for the log.
+
+    Lines that are not JSON objects are the binary's own diagnostics -- opencode
+    reports permission decisions there -- and are kept beside the tool calls.
+    Output carrying no events is left to the artifact.
+    """
+    tools: list[str] = []
+    notes: list[str] = []
+    events = 0
+
+    for line in output.splitlines():
+        stripped = _ANSI.sub("", line).strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("{"):
+            notes.append(stripped[:_NOTE_LENGTH])
+            continue
+        try:
+            event = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        events += 1
+        part = event.get("part")
+        if isinstance(part, dict) and part.get("tool"):
+            tools.append(str(part["tool"]))
+
+    if not events:
+        return ""
+
+    named = ", ".join(dict.fromkeys(tools))
+    return "; ".join(
+        [
+            f"{len(tools)} tool call(s){f': {named}' if named else ''}",
+            *notes[:_MAX_NOTES],
+        ]
+    )
 
 
 class CliAgentBinary:
@@ -19,6 +65,8 @@ class CliAgentBinary:
 
     The prompt is substituted for a dedicated placeholder element rather than
     formatted into a string, so prompt content containing braces stays intact.
+    The workspace is substituted the same way, for binaries that do not take the
+    working directory from the process they run in.
     """
 
     def __init__(self, name: str, argv_template: Sequence[str]) -> None:
@@ -30,16 +78,21 @@ class CliAgentBinary:
         self._argv_template = tuple(argv_template)
 
     def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
-        argv = [
-            prompt if part == PROMPT_PLACEHOLDER else part
-            for part in self._argv_template
-        ]
+        substitutions = {
+            PROMPT_PLACEHOLDER: prompt,
+            WORKSPACE_PLACEHOLDER: str(workspace),
+        }
+        argv = [substitutions.get(part, part) for part in self._argv_template]
         logger.info("invoking %s in %s", self.name, workspace)
         result = run_command(argv, cwd=workspace, timeout_s=timeout_s)
+        summary = summarise_events(result.output)
+        if summary:
+            logger.info("%s: %s", self.name, summary)
         return AgentRun(
             binary=self.name,
             exit_code=result.exit_code,
-            output=result.output,
+            stdout=result.stdout,
+            stderr=result.stderr,
             duration_s=result.duration_s,
         )
 
@@ -59,11 +112,11 @@ class FakeAgentBinary:
         effect: Callable[[Path], None] | None = None,
         *,
         exit_code: int = 0,
-        output: str = "",
+        stdout: str = "",
     ) -> None:
         self._effect = effect
         self._exit_code = exit_code
-        self._output = output
+        self._stdout = stdout
         self.prompts: list[str] = []
 
     def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
@@ -75,7 +128,7 @@ class FakeAgentBinary:
         return AgentRun(
             binary=self.name,
             exit_code=self._exit_code,
-            output=self._output,
+            stdout=self._stdout,
             duration_s=time.monotonic() - started,
         )
 
@@ -89,8 +142,16 @@ def claude_code(model: str | None = None) -> CliAgentBinary:
 
 
 def opencode(model: str | None = None) -> CliAgentBinary:
-    """OpenCode in non-interactive mode."""
-    argv = ["opencode", "run", PROMPT_PLACEHOLDER, "--auto"]
+    """OpenCode in non-interactive mode, reporting as JSON events."""
+    argv = [
+        "opencode",
+        "run",
+        PROMPT_PLACEHOLDER,
+        "--format",
+        "json",
+        "--dir",
+        WORKSPACE_PLACEHOLDER,
+    ]
     if model is not None:
         argv.extend(["--model", model])
     return CliAgentBinary("opencode", argv)

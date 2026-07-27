@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from dr_agent.models import GateVerdict, RepairTarget
 
 _DOCTRINE = """\
@@ -22,6 +24,8 @@ forward overall is the common case. Such code is still in scope: the negative
 
 ## Constraints
 
+- Work only inside the workspace named below. A copy of this project may exist
+  elsewhere on the machine; it is not yours to read or change.
 - Preserve observable behaviour exactly. The test suite must still pass.
 - Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
   function. This crate is a library and its public API is fixed.
@@ -36,28 +40,31 @@ forward overall is the common case. Such code is still in scope: the negative
 def render_repair_prompt(
     target: RepairTarget,
     *,
+    workspace: Path,
     attempt: int,
     previous: GateVerdict | None = None,
 ) -> str:
     """Build the instruction for one repair attempt."""
-    sections = [_DOCTRINE, _render_target(target)]
+    sections = [_DOCTRINE, _render_target(target, workspace)]
 
     if previous is not None and previous.reasons:
         sections.append(_render_feedback(attempt, previous))
 
     sections.append(
-        "Repair the occurrences listed above. Build the crate and run whatever "
-        "checks you can to convince yourself the change is correct before you "
-        "finish."
+        "Make the repair now: edit the file yourself rather than describing what "
+        "you would change, and do not ask for confirmation. Build the crate and "
+        "run whatever checks you can to convince yourself the change is correct "
+        "before you finish."
     )
     return "\n\n".join(sections)
 
 
-def _render_target(target: RepairTarget) -> str:
+def _render_target(target: RepairTarget, workspace: Path) -> str:
     lines = [
         "# Target",
         "",
-        f"File: `{target.file}`",
+        f"Workspace: `{workspace}`",
+        f"File: `{workspace / target.file}`",
     ]
     if target.function is not None:
         lines.append(f"Function: `{target.function}`")

@@ -190,12 +190,21 @@ class AgentRun(BaseModel):
 
     binary: str
     exit_code: int
-    output: str = ""
+
+    stdout: str = ""
+    """The binary's own report, kept whole: a structured event stream, when it
+    emits one, carries the trajectory, the tool calls and the token costs."""
+
+    stderr: str = ""
     duration_s: float = 0.0
 
     @property
     def ok(self) -> bool:
         return self.exit_code == 0
+
+    @property
+    def output(self) -> str:
+        return "\n".join(part for part in (self.stdout, self.stderr) if part)
 
 
 class GateDecision(StrEnum):

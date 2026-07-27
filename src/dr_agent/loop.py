@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import tempfile
 from pathlib import Path
 
 from dr_agent import cargo
@@ -39,10 +41,35 @@ def run_repair(
 ) -> RunResult:
     """Repair negative offsets in the configured project.
 
-    The input project is copied first and never modified; all work happens in
-    `config.output`.
+    The input project is copied first and never modified.  Work happens in a
+    staging directory outside it, so an agent exploring upwards out of its
+    workspace cannot reach the input, and the result is delivered at the end.
     """
-    workspace = project_ops.prepare_workspace(config.rust_project, config.output)
+    project_ops.check_destination(config.output)
+    staging = Path(tempfile.mkdtemp(prefix="dr-workspace-"))
+    try:
+        return _iterate(
+            config,
+            project_ops.prepare_workspace(config.rust_project, staging / "project"),
+            instrumentation=instrumentation,
+            agent=agent,
+            tests=tests,
+            artifacts=artifacts,
+        )
+    finally:
+        project_ops.deliver(staging / "project", config.output)
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def _iterate(
+    config: RunConfig,
+    workspace: Path,
+    *,
+    instrumentation: Instrumentation,
+    agent: AgentBinary,
+    tests: TestRunner,
+    artifacts: RunArtifacts | None,
+) -> RunResult:
     checkpoints_enabled = project_ops.init_checkpoint(workspace)
     if not checkpoints_enabled:
         logger.warning("proceeding without checkpoints; rejected attempts will persist")
@@ -72,7 +99,10 @@ def run_repair(
         logger.info("iteration %d: %s (attempt %d)", index, target.label, attempt)
 
         prompt = render_repair_prompt(
-            target, attempt=attempt, previous=last_verdict.get(target.label)
+            target,
+            workspace=workspace,
+            attempt=attempt,
+            previous=last_verdict.get(target.label),
         )
         agent_run = agent.run(prompt, workspace, config.agent_timeout_s)
         logger.info(
@@ -150,7 +180,11 @@ def _record_attempt(
     if patch:
         artifacts.write(f"{where}/attempt.diff", patch)
     if record.agent is not None:
-        artifacts.write(f"{where}/agent.out", record.agent.output)
+        # Kept apart: an event stream is only parseable if diagnostics are not
+        # interleaved into it.
+        artifacts.write(f"{where}/agent.stdout", record.agent.stdout)
+        if record.agent.stderr:
+            artifacts.write(f"{where}/agent.stderr", record.agent.stderr)
     if record.verdict is not None:
         artifacts.write_model(f"{where}/verdict.json", record.verdict)
     if after is not None:

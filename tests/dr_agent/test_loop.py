@@ -219,6 +219,79 @@ class TestBudget:
 
 
 @pytest.mark.usefixtures("passing_build")
+class TestStaging:
+    """The agent works outside the input's tree, and cannot wander into it.
+
+    An agent given the workspace as its cwd still explored upwards, found the
+    input project and edited that instead.
+    """
+
+    def test_the_agent_never_sees_the_workspace_inside_the_input_tree(
+        self, config: RunConfig, source: Path
+    ) -> None:
+        seen: list[Path] = []
+
+        def note(workspace: Path) -> None:
+            seen.append(workspace)
+            (workspace / "src" / "lib.rs").write_text("// repaired\n")
+
+        run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report(81), report()]),
+            agent=FakeAgentBinary(note),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert seen and not seen[0].is_relative_to(source.parent)
+
+    def test_the_prompt_anchors_the_agent_to_its_workspace(
+        self, config: RunConfig
+    ) -> None:
+        agent = FakeAgentBinary(edits("// repaired\n"))
+        run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report(81), report()]),
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert "Workspace: `/" in agent.prompts[0]
+        assert "not yours to read or change" in agent.prompts[0]
+
+    def test_build_output_is_not_delivered(self, config: RunConfig) -> None:
+        def builds(workspace: Path) -> None:
+            (workspace / "target").mkdir(exist_ok=True)
+            (workspace / "target" / "big.bin").write_text("x" * 100)
+            (workspace / "src" / "lib.rs").write_text("// repaired\n")
+
+        run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report(81), report()]),
+            agent=FakeAgentBinary(builds),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert (config.output / "src" / "lib.rs").read_text() == "// repaired\n"
+        assert not (config.output / "target").exists()
+
+    def test_a_partial_run_is_still_delivered(self, config: RunConfig) -> None:
+        """A crash mid-run should leave the tree to inspect, not nothing."""
+
+        def explode(project: Path, **_: object) -> BuildResult:
+            raise RuntimeError("cargo went missing")
+
+        with (
+            pytest.raises(RuntimeError, match="cargo went missing"),
+            pytest.MonkeyPatch.context() as patch,
+        ):
+            patch.setattr(cargo, "build", explode)
+            run_repair(
+                config,
+                instrumentation=ReplayInstrumentation([report(81)]),
+                agent=FakeAgentBinary(edits("// half done\n")),
+                tests=ScriptedTestRunner(PASSING),
+            )
+        assert (config.output / "src" / "lib.rs").read_text() == "// half done\n"
+
+
+@pytest.mark.usefixtures("passing_build")
 class TestEvidence:
     """What a run leaves behind is how a surprising outcome gets explained."""
 
@@ -237,13 +310,13 @@ class TestEvidence:
         run_repair(
             config.model_copy(update={"max_iterations": 1}),
             instrumentation=ReplayInstrumentation([report(81)]),
-            agent=FakeAgentBinary(edits("// no progress\n"), output="I fixed it."),
+            agent=FakeAgentBinary(edits("// no progress\n"), stdout="I fixed it."),
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
         )
         written = self.attempt(config, artifacts)
         assert "Negative pointer offsets" in (written / "prompt.md").read_text()
-        assert (written / "agent.out").read_text() == "I fixed it."
+        assert (written / "agent.stdout").read_text() == "I fixed it."
         assert '"decision":"reject"' in (
             (written / "verdict.json").read_text().replace(" ", "")
         )

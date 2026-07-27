@@ -11,8 +11,22 @@ from dr_agent.agents import (
     FakeAgentBinary,
     claude_code,
     opencode,
+    summarise_events,
 )
 from dr_agent.command import CommandResult
+
+
+@pytest.fixture
+def argv(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Collects the argv of each invocation instead of running anything."""
+    seen: list[list[str]] = []
+
+    def fake_run(argv, **_):  # noqa: ANN001, ANN003 - test double
+        seen.append(list(argv))
+        return CommandResult(argv=tuple(argv), exit_code=0)
+
+    monkeypatch.setattr(agents, "run_command", fake_run)
+    return seen
 
 
 class TestCliAgentBinary:
@@ -55,10 +69,69 @@ class TestCliAgentBinary:
         assert "nope" in run.output
 
 
+class TestSummariseEvents:
+    """Shapes taken from a real opencode run, diagnostics included."""
+
+    EVENTS = "\n".join(
+        [
+            '{"type":"step_start","part":{"type":"step-start"}}',
+            '{"type":"tool_use","part":{"type":"tool","tool":"read"}}',
+            '{"type":"tool_use","part":{"type":"tool","tool":"edit"}}',
+            '{"type":"tool_use","part":{"type":"tool","tool":"read"}}',
+            '{"type":"step_finish","part":{"type":"step-finish"}}',
+        ]
+    )
+
+    def test_tool_calls_are_counted_and_named_once(self) -> None:
+        assert summarise_events(self.EVENTS) == "3 tool call(s): read, edit"
+
+    def test_a_diagnostic_beside_the_stream_is_surfaced(self) -> None:
+        """This line is how a refused edit announced itself, and it is not JSON."""
+        noisy = (
+            f"{self.EVENTS}\n\x1b[93m\x1b[1m! \x1b[0mpermission requested: "
+            "external_directory (/tmp/w/src/*); auto-rejecting"
+        )
+        summary = summarise_events(noisy)
+        assert "auto-rejecting" in summary
+        assert "\x1b" not in summary
+
+    def test_output_without_events_is_left_alone(self) -> None:
+        """Not every binary emits a stream; its output belongs in the artifact."""
+        assert summarise_events("I had a look and everything seems fine.\n") == ""
+
+    def test_a_truncated_stream_still_summarises(self) -> None:
+        assert summarise_events(f'{self.EVENTS}\n{{"type":"tool_use","par') != ""
+
+
 class TestFactories:
     def test_claude_code_and_opencode_differ(self) -> None:
         assert claude_code().name == "claude-code"
         assert opencode().name == "opencode"
+
+    def test_opencode_is_not_given_blanket_approval(
+        self, argv: list[list[str]], tmp_path: Path
+    ) -> None:
+        """`--auto` approves edits outside the workspace, which one agent then made."""
+        opencode().run("hi", tmp_path, 1.0)
+        assert "--auto" not in argv[0]
+
+    def test_opencode_reports_as_json(
+        self, argv: list[list[str]], tmp_path: Path
+    ) -> None:
+        opencode().run("hi", tmp_path, 1.0)
+        assert "--format" in argv[0]
+        assert argv[0][argv[0].index("--format") + 1] == "json"
+
+    def test_opencode_is_told_which_directory_is_its_project(
+        self, argv: list[list[str]], tmp_path: Path
+    ) -> None:
+        """It does not take the project from the process cwd.
+
+        Without `--dir` it reported the workspace as an external directory and
+        auto-rejected its own edits.
+        """
+        opencode().run("hi", tmp_path, 1.0)
+        assert argv[0][argv[0].index("--dir") + 1] == str(tmp_path)
 
     def test_model_override_is_passed_through(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

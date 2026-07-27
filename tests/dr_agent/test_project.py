@@ -9,6 +9,7 @@ from dr_agent.command import run_command
 from dr_agent.project import (
     WorkspaceError,
     checkpoint,
+    deliver,
     diff,
     init_checkpoint,
     prepare_workspace,
@@ -86,6 +87,38 @@ class TestPrepareWorkspace:
         empty.mkdir()
         with pytest.raises(WorkspaceError, match="Cargo.toml"):
             prepare_workspace(empty, tmp_path / "out")
+
+
+class TestDeliver:
+    def test_the_project_reaches_the_destination(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(source, tmp_path / "staging")
+        (workspace / "src" / "lib.rs").write_text("// repaired\n")
+
+        out = deliver(workspace, tmp_path / "out")
+        assert (out / "src" / "lib.rs").read_text() == "// repaired\n"
+
+    def test_build_output_is_left_behind(self, source: Path, tmp_path: Path) -> None:
+        workspace = prepare_workspace(source, tmp_path / "staging")
+        (workspace / "target").mkdir()
+        (workspace / "target" / "big.bin").write_text("x" * 100)
+
+        out = deliver(workspace, tmp_path / "out")
+        assert not (out / "target").exists()
+
+    def test_it_lands_beside_the_run_artifacts(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        """The transcript is already there when the project arrives."""
+        workspace = prepare_workspace(source, tmp_path / "staging")
+        destination = tmp_path / "out"
+        (destination / ARTIFACT_DIR).mkdir(parents=True)
+        (destination / ARTIFACT_DIR / "log.err").write_text("x")
+
+        deliver(workspace, destination)
+        assert (destination / ARTIFACT_DIR / "log.err").exists()
+        assert (destination / "Cargo.toml").exists()
 
 
 class TestCheckpointing:
