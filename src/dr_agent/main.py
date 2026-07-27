@@ -7,6 +7,7 @@ from pathlib import Path
 
 from dr_agent import agents
 from dr_agent.analyzer import DEFAULT_RUN_ARGV, PtrOffsetAnalyzer
+from dr_agent.artifacts import ARTIFACT_DIR, RunArtifacts, redirect_streams
 from dr_agent.config import RunConfig
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
@@ -64,16 +65,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="command exercising the instrumented project; {manifest} is substituted",
     )
     parser.add_argument("--max-iterations", type=int, default=6)
-    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument(
+        "--keep-instrument-workspaces",
+        action="store_true",
+        help="retain each staged copy the analyzer builds, cargo output included",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s %(name)s: %(message)s",
-    )
 
     config = RunConfig(
         rust_project=args.rust_project,
@@ -83,6 +84,30 @@ def main(argv: list[str] | None = None) -> int:
         agent_binary=args.agent,
         max_iterations=args.max_iterations,
     )
+    artifacts = RunArtifacts(config.output / ARTIFACT_DIR)
+    print(f"recording this run in {artifacts.log}", file=sys.stderr)
+
+    with redirect_streams(artifacts.log):
+        logging.basicConfig(
+            level=logging.DEBUG,
+            format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+            force=True,
+        )
+        result = _repair(config, args, artifacts)
+
+    remaining = len(result.final.occurrences)
+    print(
+        f"{'repaired' if result.repaired_all else 'incomplete'}: "
+        f"{remaining} occurrence(s) remain, see {artifacts.log}",
+        file=sys.stderr,
+    )
+    return 0 if result.repaired_all else 1
+
+
+def _repair(
+    config: RunConfig, args: argparse.Namespace, artifacts: RunArtifacts
+) -> RunResult:
+    artifacts.write_model("config.json", config)
 
     instrumentation: Instrumentation = (
         ReplayInstrumentation.from_files(args.replay)
@@ -91,6 +116,11 @@ def main(argv: list[str] | None = None) -> int:
             args.analyzer_root,
             run_argv=args.instrument_run,
             timeout_s=config.instrument_timeout_s,
+            work_root=(
+                artifacts.path("workspaces")
+                if args.keep_instrument_workspaces
+                else None
+            ),
         )
     )
 
@@ -101,8 +131,9 @@ def main(argv: list[str] | None = None) -> int:
         tests=NullTestRunner(),
     )
 
+    artifacts.write_model("report.json", result)
     _report(result)
-    return 0 if result.repaired_all else 1
+    return result
 
 
 def _report(result: RunResult) -> None:
@@ -118,7 +149,7 @@ def _report(result: RunResult) -> None:
         verdict = record.verdict
         status = "accepted" if verdict and verdict.accepted else "rejected"
         detail = "; ".join(verdict.reasons) if verdict and verdict.reasons else ""
-        lines += f"  {index}. {label}: {status} {detail}\n".rstrip()
+        lines += f"  {index}. {label}: {status} {detail}\n"
 
     if result.unrepaired:
         lines += f"unrepaired targets: {', '.join(result.unrepaired)}"

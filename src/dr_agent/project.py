@@ -6,11 +6,12 @@ import logging
 import shutil
 from pathlib import Path
 
+from dr_agent.artifacts import ARTIFACT_DIR
 from dr_agent.command import run_command
 
 logger = logging.getLogger(__name__)
 
-_EXCLUDED_FROM_COPY = ("target", ".git")
+_EXCLUDED_FROM_COPY = ("target", ".git", ARTIFACT_DIR)
 
 CHECKPOINT_MESSAGE = "dr-agent checkpoint"
 
@@ -36,7 +37,12 @@ def prepare_workspace(source: Path, destination: Path) -> Path:
     if not (source / "Cargo.toml").exists():
         raise WorkspaceError(f"no Cargo.toml in input project: {source}")
 
-    if destination.exists() and any(destination.iterdir()):
+    existing = [
+        entry
+        for entry in (destination.iterdir() if destination.exists() else ())
+        if entry.name != ARTIFACT_DIR
+    ]
+    if existing:
         raise WorkspaceError(f"output destination is not empty: {destination}")
 
     stage_copy(source, destination)
@@ -50,7 +56,21 @@ def init_checkpoint(project: Path) -> bool:
         logger.warning("git init failed in %s; checkpointing disabled", project)
         return False
     _configure_identity(project)
+    _exclude_artifacts(project)
     return checkpoint(project, "dr-agent baseline")
+
+
+def _exclude_artifacts(project: Path) -> None:
+    """Keep the artifact directory out of the checkpoints, and out of `revert`.
+
+    `git add -A` will not stage an ignored path and `git clean -fd` carries no `-x`,
+    so an excluded directory survives a rollback.  This must happen before the
+    baseline commit: once a path is tracked, excluding it later has no effect.
+    """
+    exclude = project / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a", encoding="utf-8") as handle:
+        handle.write(f"\n/{ARTIFACT_DIR}/\n")
 
 
 def checkpoint(project: Path, message: str = CHECKPOINT_MESSAGE) -> bool:

@@ -90,7 +90,7 @@ def claude_code(model: str | None = None) -> CliAgentBinary:
 
 def opencode(model: str | None = None) -> CliAgentBinary:
     """OpenCode in non-interactive mode."""
-    argv = ["opencode", "run", PROMPT_PLACEHOLDER]
+    argv = ["opencode", "run", PROMPT_PLACEHOLDER, "--auto"]
     if model is not None:
         argv.extend(["--model", model])
     return CliAgentBinary("opencode", argv)
