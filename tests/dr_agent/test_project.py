@@ -9,6 +9,7 @@ from dr_agent.command import run_command
 from dr_agent.project import (
     WorkspaceError,
     checkpoint,
+    diff,
     init_checkpoint,
     prepare_workspace,
     revert,
@@ -134,6 +135,20 @@ class TestArtifactSurvival:
 
         assert evidence.read_text() == "the prompt that was sent\n"
 
+    def test_build_output_is_never_committed(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        """`cargo build` runs in the workspace, so `target/` exists by checkpoint."""
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+
+        (workspace / "target").mkdir()
+        (workspace / "target" / "big.bin").write_text("x" * 100)
+        checkpoint(workspace, "repair")
+
+        tracked = run_command(["git", "ls-files"], cwd=workspace).stdout
+        assert "target" not in tracked
+
     def test_artifacts_are_never_committed(self, source: Path, tmp_path: Path) -> None:
         """A tracked artifact directory could not be excluded later."""
         workspace = prepare_workspace(source, tmp_path / "out")
@@ -145,3 +160,25 @@ class TestArtifactSurvival:
 
         tracked = run_command(["git", "ls-files"], cwd=workspace).stdout
         assert ARTIFACT_DIR not in tracked
+
+
+class TestDiff:
+    def test_an_edit_is_captured(self, source: Path, tmp_path: Path) -> None:
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+
+        (workspace / "src" / "lib.rs").write_text("fn main() { todo!() }\n")
+        assert "todo!()" in diff(workspace)
+
+    def test_a_new_file_is_captured(self, source: Path, tmp_path: Path) -> None:
+        """An agent may add a module; plain `git diff` would not mention it."""
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+
+        (workspace / "src" / "helper.rs").write_text("pub fn from_base() {}\n")
+        assert "helper.rs" in diff(workspace)
+
+    def test_an_untouched_tree_has_no_diff(self, source: Path, tmp_path: Path) -> None:
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+        assert diff(workspace) == ""

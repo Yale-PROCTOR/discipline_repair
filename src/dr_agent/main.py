@@ -116,6 +116,7 @@ def _repair(
             args.analyzer_root,
             run_argv=args.instrument_run,
             timeout_s=config.instrument_timeout_s,
+            artifacts=artifacts.path("instrument"),
             work_root=(
                 artifacts.path("workspaces")
                 if args.keep_instrument_workspaces
@@ -129,6 +130,7 @@ def _repair(
         instrumentation=instrumentation,
         agent=agents.get_agent(config.agent_binary),
         tests=NullTestRunner(),
+        artifacts=artifacts,
     )
 
     artifacts.write_model("report.json", result)

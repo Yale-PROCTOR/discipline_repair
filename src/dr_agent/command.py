@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import shlex
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
@@ -11,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 _MISSING_EXECUTABLE_EXIT_CODE = 127
 _TIMEOUT_EXIT_CODE = 124
+_ARGV_ELISION = 120
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,7 @@ def run_command(
     """
     args = tuple(argv)
     started = time.monotonic()
+    logger.debug("running %s (cwd %s)", _describe(args), cwd or Path.cwd())
 
     try:
         completed = subprocess.run(  # noqa: S603 - argv is constructed, never shell
@@ -76,12 +79,28 @@ def run_command(
             duration_s=time.monotonic() - started,
         )
 
-    return CommandResult(
+    result = CommandResult(
         argv=args,
         exit_code=completed.returncode,
         stdout=completed.stdout or "",
         stderr=completed.stderr or "",
         duration_s=time.monotonic() - started,
+    )
+    logger.debug("%s exited %d in %.1fs", args[0], result.exit_code, result.duration_s)
+    if not result.ok and result.output:
+        logger.debug("%s said:\n%s", args[0], result.output)
+    return result
+
+
+def _describe(argv: Sequence[str]) -> str:
+    """Render argv so it can be pasted back into a shell.
+
+    Long elements are elided: an agent invocation carries the whole prompt, which
+    is kept as an artifact of its own.
+    """
+    return shlex.join(
+        part if len(part) <= _ARGV_ELISION else f"{part[:_ARGV_ELISION]}..."
+        for part in argv
     )
 
 

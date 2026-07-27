@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from dr_agent import project as project_ops
-from dr_agent.command import run_command
+from dr_agent.command import CommandResult, run_command
 from dr_agent.instrument import InstrumentationError
 from dr_agent.models import (
     InstrumentationReport,
@@ -147,12 +148,14 @@ class PtrOffsetAnalyzer:
         toolchain: str = DEFAULT_TOOLCHAIN,
         timeout_s: float = 900.0,
         work_root: Path | None = None,
+        artifacts: Path | None = None,
     ) -> None:
         self._root = root if root is not None else default_root()
         self._run_argv = tuple(run_argv)
         self._toolchain = toolchain
         self._timeout_s = timeout_s
         self._work_root = work_root
+        self._artifacts = artifacts
         self._built = False
         self._calls = 0
 
@@ -165,10 +168,19 @@ class PtrOffsetAnalyzer:
             project_ops.stage_copy(project, staged)
             _clear_obstacles(staged)
 
-            shifted = self._instrument(staged, cwd=run)
-            self._exercise(staged, cwd=run)
+            rewrite = self._instrument(staged, cwd=run)
+            shifted = _rewritten_files(staged)
+            logger.debug("instrumented %d file(s)", len(shifted))
+            exercise = self._exercise(staged, cwd=run)
 
             log = run / LOG_NAME
+            self._keep(rewrite, exercise, shifted=shifted, log=log)
+
+            if not exercise.ok:
+                raise InstrumentationError(
+                    f"the instrumented program failed (exit {exercise.exit_code}): "
+                    f"{exercise.output}"
+                )
             if not log.exists():
                 logger.info("no negative offsets logged for %s", project)
                 return InstrumentationReport()
@@ -178,6 +190,25 @@ class PtrOffsetAnalyzer:
             )
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
+
+    def _keep(
+        self,
+        rewrite: CommandResult,
+        exercise: CommandResult,
+        *,
+        shifted: Sequence[str],
+        log: Path,
+    ) -> None:
+        """Copy out what explains this pass; the staged tree does not survive it."""
+        if self._artifacts is None:
+            return
+        into = self._artifacts / f"{self._calls:03d}"
+        into.mkdir(parents=True, exist_ok=True)
+        (into / "rewrite.out").write_text(rewrite.output, encoding="utf-8")
+        (into / "run.out").write_text(exercise.output, encoding="utf-8")
+        (into / "rewritten.txt").write_text("\n".join(shifted), encoding="utf-8")
+        if log.exists():
+            shutil.copyfile(log, into / LOG_NAME)
 
     def _build_tool(self) -> None:
         """Build the instrumenter and the runtime shim; cargo no-ops when fresh."""
@@ -198,37 +229,27 @@ class PtrOffsetAnalyzer:
                 )
         self._built = True
 
-    def _instrument(self, staged: Path, *, cwd: Path) -> tuple[str, ...]:
-        """Rewrite the staged sources, returning the files that changed.
+    def _instrument(self, staged: Path, *, cwd: Path) -> CommandResult:
+        """Rewrite the staged sources in place.
 
         A non-zero exit is not conclusive: the plugin halts compilation before
         codegen, which cargo reports as a failure whenever something downstream
         needed the output.  The rewrite itself has already happened by then.
         """
-        result = run_command(
+        return run_command(
             ["cargo", "check", "--manifest-path", str(staged / "Cargo.toml")],
             cwd=cwd,
             timeout_s=self._timeout_s,
             env=self._env(wrapper=True),
         )
-        if not result.ok:
-            logger.debug("rewrite pass exited %d: %s", result.exit_code, result.output)
-        shifted = _rewritten_files(staged)
-        logger.debug("instrumented %d file(s)", len(shifted))
-        return shifted
 
-    def _exercise(self, staged: Path, *, cwd: Path) -> None:
+    def _exercise(self, staged: Path, *, cwd: Path) -> CommandResult:
         """Run the instrumented program, which appends the log to `cwd`."""
         argv = [
             str(staged / "Cargo.toml") if part == "{manifest}" else part
             for part in self._run_argv
         ]
-        result = run_command(argv, cwd=cwd, timeout_s=self._timeout_s, env=self._env())
-        if not result.ok:
-            raise InstrumentationError(
-                f"the instrumented program failed (exit {result.exit_code}): "
-                f"{result.output}"
-            )
+        return run_command(argv, cwd=cwd, timeout_s=self._timeout_s, env=self._env())
 
     def _env(self, *, wrapper: bool = False) -> dict[str, str]:
         """`run_command` replaces the environment, so inherit it explicitly.

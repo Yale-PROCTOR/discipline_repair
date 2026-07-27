@@ -56,21 +56,32 @@ def init_checkpoint(project: Path) -> bool:
         logger.warning("git init failed in %s; checkpointing disabled", project)
         return False
     _configure_identity(project)
-    _exclude_artifacts(project)
+    _write_exclusions(project)
     return checkpoint(project, "dr-agent baseline")
 
 
-def _exclude_artifacts(project: Path) -> None:
-    """Keep the artifact directory out of the checkpoints, and out of `revert`.
+def _write_exclusions(project: Path) -> None:
+    """Keep the artifacts and the build output out of the checkpoints.
 
     `git add -A` will not stage an ignored path and `git clean -fd` carries no `-x`,
-    so an excluded directory survives a rollback.  This must happen before the
+    so an excluded directory also survives a rollback -- which is what lets the
+    evidence for a rejected attempt outlive it.  This must happen before the
     baseline commit: once a path is tracked, excluding it later has no effect.
     """
     exclude = project / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     with exclude.open("a", encoding="utf-8") as handle:
-        handle.write(f"\n/{ARTIFACT_DIR}/\n")
+        handle.write(f"\n/{ARTIFACT_DIR}/\n/target/\n")
+
+
+def diff(project: Path) -> str:
+    """The working-tree changes since the last checkpoint.
+
+    `--intent-to-add` first, so a file the agent created shows up as an addition
+    rather than as nothing at all.
+    """
+    run_command(["git", "add", "--all", "--intent-to-add"], cwd=project)
+    return run_command(["git", "diff", "HEAD"], cwd=project).stdout
 
 
 def checkpoint(project: Path, message: str = CHECKPOINT_MESSAGE) -> bool:

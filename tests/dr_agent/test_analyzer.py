@@ -308,6 +308,26 @@ class TestAnalyzer:
         with pytest.raises(InstrumentationError, match="instrumenter"):
             PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
 
+    def test_the_raw_log_is_copied_out_before_the_tree_is_discarded(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        kept = tmp_path / "instrument"
+        PtrOffsetAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
+        assert (kept / "001" / LOG_NAME).read_text().count("\n") == 1
+        assert (kept / "001" / "rewritten.txt").read_text() == "src/main.rs"
+
+    def test_a_failed_run_still_leaves_its_output(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The failing pass is the one worth reading, so it must be written first."""
+        monkeypatch.setattr(
+            analyzer_mod, "run_command", FakeTool(run_exit=101, rewrite=False)
+        )
+        kept = tmp_path / "instrument"
+        with pytest.raises(InstrumentationError):
+            PtrOffsetAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
+        assert (kept / "001" / "run.out").exists()
+
     def test_a_kept_workspace_survives_the_run(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:

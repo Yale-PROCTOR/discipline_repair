@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dr_agent import cargo
 from dr_agent import project as project_ops
+from dr_agent.artifacts import RunArtifacts, iteration_slug
 from dr_agent.config import RunConfig
 from dr_agent.gate import evaluate
 from dr_agent.instrument import InstrumentationError
@@ -34,6 +35,7 @@ def run_repair(
     instrumentation: Instrumentation,
     agent: AgentBinary,
     tests: TestRunner,
+    artifacts: RunArtifacts | None = None,
 ) -> RunResult:
     """Repair negative offsets in the configured project.
 
@@ -47,6 +49,8 @@ def run_repair(
 
     baseline = instrumentation.report(workspace)
     logger.info("baseline: %d occurrence(s)", len(baseline.occurrences))
+    if artifacts is not None:
+        artifacts.write_model("baseline.json", baseline)
 
     current = baseline
     iterations: list[IterationRecord] = []
@@ -71,6 +75,14 @@ def run_repair(
             target, attempt=attempt, previous=last_verdict.get(target.label)
         )
         agent_run = agent.run(prompt, workspace, config.agent_timeout_s)
+        logger.info(
+            "agent %s exited %d after %.0fs",
+            agent_run.binary,
+            agent_run.exit_code,
+            agent_run.duration_s,
+        )
+        # Before the build, so the patch is the agent's work and nothing else.
+        patch = project_ops.diff(workspace) if checkpoints_enabled else ""
 
         verdict, after = _assess(
             config=config,
@@ -80,11 +92,19 @@ def run_repair(
             before=current,
         )
 
-        iterations.append(
-            IterationRecord(
-                index=index, target=target, agent=agent_run, verdict=verdict
-            )
+        record = IterationRecord(
+            index=index, target=target, agent=agent_run, verdict=verdict
         )
+        iterations.append(record)
+        if artifacts is not None:
+            _record_attempt(
+                artifacts,
+                record,
+                prompt=prompt,
+                patch=patch,
+                before=current,
+                after=after,
+            )
 
         if verdict.accepted and after is not None:
             logger.info("accepted: %d occurrence(s) resolved", len(verdict.resolved))
@@ -96,6 +116,8 @@ def run_repair(
             continue
 
         logger.info("rejected: %s", "; ".join(verdict.reasons))
+        for note in verdict.warnings:
+            logger.warning("%s", note)
         failures[target.label] = attempt
         last_verdict[target.label] = verdict
         if checkpoints_enabled:
@@ -110,6 +132,29 @@ def run_repair(
         iterations=tuple(iterations),
         unrepaired=tuple(sorted(abandoned)),
     )
+
+
+def _record_attempt(
+    artifacts: RunArtifacts,
+    record: IterationRecord,
+    *,
+    prompt: str,
+    patch: str,
+    before: InstrumentationReport,
+    after: InstrumentationReport | None,
+) -> None:
+    """Write what the attempt was asked to do and what it actually did."""
+    where = f"iterations/{iteration_slug(record.index, record.target.label)}"
+    artifacts.write(f"{where}/prompt.md", prompt)
+    artifacts.write_model(f"{where}/before.json", before)
+    if patch:
+        artifacts.write(f"{where}/attempt.diff", patch)
+    if record.agent is not None:
+        artifacts.write(f"{where}/agent.out", record.agent.output)
+    if record.verdict is not None:
+        artifacts.write_model(f"{where}/verdict.json", record.verdict)
+    if after is not None:
+        artifacts.write_model(f"{where}/after.json", after)
 
 
 def _assess(

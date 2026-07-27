@@ -14,6 +14,7 @@ import pytest
 
 from dr_agent import cargo
 from dr_agent.agents import FakeAgentBinary
+from dr_agent.artifacts import RunArtifacts, iteration_slug
 from dr_agent.config import RunConfig
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
@@ -215,6 +216,67 @@ class TestBudget:
         )
         assert len(result.iterations) == 1
         assert not result.repaired_all
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestEvidence:
+    """What a run leaves behind is how a surprising outcome gets explained."""
+
+    @staticmethod
+    def attempt(config: RunConfig, artifacts: RunArtifacts) -> Path:
+        return (
+            artifacts.root
+            / "iterations"
+            / iteration_slug(1, "src/lib.rs::dequantize_granule")
+        )
+
+    def test_a_rejected_attempt_leaves_its_reasoning(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        run_repair(
+            config.model_copy(update={"max_iterations": 1}),
+            instrumentation=ReplayInstrumentation([report(81)]),
+            agent=FakeAgentBinary(edits("// no progress\n"), output="I fixed it."),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        written = self.attempt(config, artifacts)
+        assert "Negative pointer offsets" in (written / "prompt.md").read_text()
+        assert (written / "agent.out").read_text() == "I fixed it."
+        assert '"decision":"reject"' in (
+            (written / "verdict.json").read_text().replace(" ", "")
+        )
+
+    def test_the_rejected_patch_outlives_the_rollback(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        """`revert` destroys the agent's work; the diff is the only record of it."""
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        run_repair(
+            config.model_copy(update={"max_iterations": 1}),
+            instrumentation=ReplayInstrumentation([report(81)]),
+            agent=FakeAgentBinary(edits("// no progress\n")),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        patch = (self.attempt(config, artifacts) / "attempt.diff").read_text()
+        assert "// no progress" in patch
+        assert (config.output / "src" / "lib.rs").read_text() == "// original\n"
+
+    def test_the_baseline_is_recorded_even_when_nothing_is_attempted(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        run_repair(
+            config,
+            instrumentation=ReplayInstrumentation([report()]),
+            agent=FakeAgentBinary(),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        assert (artifacts.root / "baseline.json").exists()
+        assert not (artifacts.root / "iterations").exists()
 
 
 @pytest.mark.usefixtures("passing_build")
