@@ -19,6 +19,7 @@ from dr_agent.testrunner import NullTestRunner
 
 logger = logging.getLogger(__name__)
 
+STAGE_ID = "discipline_repair"
 STAGE_VERSION = "0.1.0"
 
 OUTPUT_NAME = "stage_output.json"

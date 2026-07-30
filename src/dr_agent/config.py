@@ -1,8 +1,34 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
+
+OUT_DIRNAME = "out"
+PROJECT_DIRNAME = "rust"
+ARTIFACTS_DIRNAME = "artifacts"
+WORK_DIRNAME = "work"
+
+
+class RunLayout(NamedTuple):
+    """Where one run's directories sit, as the orchestrator arranges them.
+
+    The two outputs share `out/`; scratch is beside it, because it is not one.
+    """
+
+    project: Path
+    artifacts: Path
+    workdir: Path
+
+
+def layout(run_dir: Path) -> RunLayout:
+    out = run_dir / OUT_DIRNAME
+    return RunLayout(
+        project=out / PROJECT_DIRNAME,
+        artifacts=out / ARTIFACTS_DIRNAME,
+        workdir=run_dir / WORK_DIRNAME,
+    )
 
 
 class RunConfig(BaseModel):
@@ -23,8 +49,12 @@ class RunConfig(BaseModel):
     test_package: Path | None = None
     c_project: Path | None = None
 
-    agent_binary: str = "fake"
-    """Which `AgentBinary` implementation to drive.  See `dr_agent.agents`."""
+    agent_binary: str = "opencode"
+    """Which `AgentBinary` implementation to drive.  See `dr_agent.agents`.
+
+    Never defaults to `fake`: a stand-in that changes nothing would leave every
+    occurrence in place and the run would still report success.
+    """
 
     agent_provider: str | None = None
     """Who serves `agent_model`.  The binary's own name when unset."""
@@ -72,3 +102,18 @@ class RunConfig(BaseModel):
 
     artifacts_dir: Path | None = None
     """Where the run's evidence goes.  `<output>/.dr_agent` when unset."""
+
+    @classmethod
+    def under(cls, run_dir: Path, **options: Any) -> RunConfig:
+        """Lay a run out the way the orchestrator lays out a stage.
+
+        `out/rust` is the deliverable, so the evidence and the staging copy sit
+        outside it rather than inside.
+        """
+        places = layout(run_dir)
+        return cls(
+            output=places.project,
+            artifacts_dir=places.artifacts,
+            workdir=places.workdir,
+            **options,
+        )

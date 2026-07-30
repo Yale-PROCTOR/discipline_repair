@@ -17,7 +17,7 @@ rule_set     = false
 
 # Documentation only; the stage validates its own config and ignores keys it does not know.
 [config]
-agent = { type = "string", default = "claude-code", doc = "coding agent binary to drive: claude-code, opencode, or fake" }
+agent = { type = "string", default = "opencode", doc = "coding agent binary to drive: claude-code, opencode, or fake" }
 model = { type = "string", default = "", doc = "pin the agent to this model; its own default when unset" }
 max_iterations = { type = "integer", default = 6, doc = "total repair attempts across all targets" }
 max_attempts_per_target = { type = "integer", default = 2, doc = "failures tolerated on one target before it is abandoned" }

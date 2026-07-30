@@ -1,19 +1,28 @@
-"""The CLI's contract with its caller: an exit code, and nothing else."""
+"""The CLI, which must behave exactly as the stage does.
+
+Only the translation differs -- flags instead of an envelope -- so anything
+learned here has to hold inside the pipeline too.  `test_runner.py` checks the
+two against each other directly.
+"""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from dr_agent import cargo
-from dr_agent.artifacts import ARTIFACT_DIR, LOG_NAME
+from dr_agent.artifacts import LOG_NAME
+from dr_agent.config import ARTIFACTS_DIRNAME, OUT_DIRNAME, WORK_DIRNAME, layout
+from dr_agent.envelope import StageOutput
 from dr_agent.main import main
 from dr_agent.models import BuildResult
+from dr_agent.runner import OUTPUT_NAME
 
-CLEAN: dict[str, list[dict[str, object]]] = {"occurrences": []}
-ONE_SITE: dict[str, list[dict[str, object]]] = {
+CLEAN: dict[str, Any] = {"occurrences": []}
+ONE_SITE: dict[str, Any] = {
     "occurrences": [
         {"file": "src/lib.rs", "span": 81, "value": -558, "function": "dequantize"}
     ]
@@ -36,98 +45,178 @@ def passing_build(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def replay(tmp_path: Path, *payloads: dict[str, list[dict[str, object]]]) -> list[str]:
-    paths: list[str] = []
-    for index, payload in enumerate(payloads):
-        path = tmp_path / f"report-{index}.json"
-        path.write_text(json.dumps(payload))
-        paths.append(str(path))
-    return paths
+class Run:
+    """One CLI invocation and the run directory it produces."""
+
+    def __init__(self, tmp_path: Path, source: Path) -> None:
+        self.root = tmp_path
+        self.source = source
+        self.run_dir = tmp_path / "run"
+
+    @property
+    def project(self) -> Path:
+        return layout(self.run_dir).project
+
+    @property
+    def artifacts(self) -> Path:
+        return layout(self.run_dir).artifacts
+
+    @property
+    def work(self) -> Path:
+        return layout(self.run_dir).workdir
+
+    def reports(self, *payloads: dict[str, Any]) -> list[str]:
+        paths: list[str] = []
+        for index, payload in enumerate(payloads):
+            path = self.root / f"report-{index}.json"
+            path.write_text(json.dumps(payload))
+            paths.append(str(path))
+        return paths
+
+    def invoke(self, *reports: dict[str, Any], extra: list[str] | None = None) -> int:
+        argv = [
+            "--rust-project",
+            str(self.source),
+            "--run-dir",
+            str(self.run_dir),
+            "--agent",
+            "fake",
+            *(extra or []),
+        ]
+        if reports:
+            argv += ["--replay", *self.reports(*reports)]
+        return main(argv)
+
+    def result(self) -> StageOutput:
+        return StageOutput.read(self.artifacts / OUTPUT_NAME)
 
 
-def argv(source: Path, output: Path, reports: list[str]) -> list[str]:
-    return [
-        "--rust-project",
-        str(source),
-        "--output",
-        str(output),
-        "--agent",
-        "fake",
-        "--replay",
-        *reports,
-    ]
+@pytest.fixture
+def run(tmp_path: Path, source: Path) -> Run:
+    return Run(tmp_path, source)
 
 
-def log_of(output: Path) -> Path:
-    return output / ARTIFACT_DIR / LOG_NAME
+class TestLayout:
+    """The run directory is laid out the way the orchestrator lays out a stage."""
+
+    def test_the_project_lands_under_rust(self, run: Run) -> None:
+        run.invoke(CLEAN)
+        assert (run.project / "Cargo.toml").exists()
+
+    def test_the_two_outputs_share_out_and_scratch_does_not(self, run: Run) -> None:
+        """Scratch is not an output, so it sits beside `out/`, not inside it."""
+        run.invoke(CLEAN)
+        assert run.project.parent.name == OUT_DIRNAME
+        assert run.artifacts.parent.name == OUT_DIRNAME
+        assert run.work.parent == run.run_dir
+        assert not (run.run_dir / OUT_DIRNAME / WORK_DIRNAME).exists()
+
+    def test_evidence_lands_under_artifacts(self, run: Run) -> None:
+        run.invoke(CLEAN)
+        for name in (LOG_NAME, "config.json", "report.json", OUTPUT_NAME):
+            assert (run.artifacts / name).exists(), name
+
+    def test_scratch_lands_under_work(self, run: Run) -> None:
+        run.invoke(CLEAN)
+        assert list(run.work.glob("dr-workspace-*"))
+
+    def test_nothing_of_ours_is_in_the_deliverable(self, run: Run) -> None:
+        """The project is what gets handed on; our bookkeeping is not part of it."""
+        run.invoke(CLEAN)
+        delivered = {path.name for path in run.project.iterdir()}
+        assert delivered.isdisjoint({ARTIFACTS_DIRNAME, WORK_DIRNAME, ".dr_agent"})
+
+    def test_the_input_project_is_untouched(self, run: Run) -> None:
+        run.invoke(CLEAN)
+        assert (run.source / "src" / "lib.rs").read_text() == "// original\n"
 
 
 class TestExitCode:
-    def test_a_clean_baseline_exits_zero(self, source: Path, tmp_path: Path) -> None:
-        output = tmp_path / "out"
-        assert main(argv(source, output, replay(tmp_path, CLEAN))) == 0
+    def test_a_completed_run_exits_zero(self, run: Run) -> None:
+        assert run.invoke(CLEAN) == 0
 
     @pytest.mark.usefixtures("passing_build")
-    def test_an_unresolved_occurrence_exits_one(
-        self, source: Path, tmp_path: Path
-    ) -> None:
-        """The fake agent changes nothing, so the site is still there at the end."""
-        output = tmp_path / "out"
-        assert main(argv(source, output, replay(tmp_path, ONE_SITE))) == 1
+    def test_a_partial_repair_still_exits_zero(self, run: Run) -> None:
+        """The residue is in `metrics`; the exit code only says whether we finished."""
+        assert run.invoke(ONE_SITE) == 0
 
-    def test_a_run_that_cannot_start_exits_one(
-        self, source: Path, tmp_path: Path
-    ) -> None:
-        """A non-empty destination is refused, and that is a failure like any other."""
-        output = tmp_path / "out"
-        output.mkdir()
-        (output / "leftover.txt").write_text("from an earlier run\n")
-        assert main(argv(source, output, replay(tmp_path, CLEAN))) == 1
+        metrics = run.result().metrics
+        assert metrics["repaired_all"] is False
+        assert metrics["remaining_occurrences"] == 1
+
+    def test_a_run_that_cannot_start_exits_one(self, run: Run) -> None:
+        run.source.joinpath("Cargo.toml").unlink()
+        assert run.invoke(CLEAN) == 1
+
+    def test_a_refused_configuration_exits_one(self, run: Run) -> None:
+        assert run.invoke(CLEAN, extra=["--max-iterations", "0"]) == 1
+
+
+class TestTheEnvelope:
+    def test_a_completed_run_is_a_success(self, run: Run) -> None:
+        run.invoke(CLEAN)
+
+        result = run.result()
+        assert result.status == "success"
+        assert result.error is None
+        assert result.stage_id == "discipline_repair"
+
+    def test_it_reports_where_things_went(self, run: Run) -> None:
+        run.invoke(CLEAN)
+
+        outputs = run.result().outputs
+        assert outputs.rust_project == run.project
+        assert outputs.artifacts_dir == run.artifacts
+
+    def test_a_failure_says_why(self, run: Run) -> None:
+        run.source.joinpath("Cargo.toml").unlink()
+        run.invoke(CLEAN)
+
+        result = run.result()
+        assert result.status == "failure"
+        assert "no Cargo.toml" in (result.error or "")
+
+    def test_a_refused_configuration_still_leaves_one(self, run: Run) -> None:
+        """No run means no log to write into, but an envelope is still owed."""
+        run.invoke(CLEAN, extra=["--max-iterations", "0"])
+
+        result = run.result()
+        assert result.status == "failure"
+        assert result.error
+
+    def test_what_took_effect_is_reported(self, run: Run) -> None:
+        run.invoke(CLEAN, extra=["--max-iterations", "3"])
+
+        used = run.result().config_used
+        assert used["agent"] == "fake"
+        assert used["max_iterations"] == 3
 
 
 class TestSilence:
     def test_a_successful_run_says_nothing(
-        self, source: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, run: Run, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        main(argv(source, tmp_path / "out", replay(tmp_path, CLEAN)))
+        run.invoke(CLEAN)
         captured = capsys.readouterr()
         assert captured.out == ""
         assert captured.err == ""
 
     def test_a_failure_says_nothing_either(
-        self, source: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, run: Run, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """An escaping traceback would print to the stderr the redirect restored."""
-        output = tmp_path / "out"
-        output.mkdir()
-        (output / "leftover.txt").write_text("from an earlier run\n")
-        main(argv(source, output, replay(tmp_path, CLEAN)))
+        run.source.joinpath("Cargo.toml").unlink()
+        run.invoke(CLEAN)
         captured = capsys.readouterr()
         assert captured.out == ""
         assert captured.err == ""
 
 
-class TestEvidence:
-    def test_the_outcome_is_recorded_in_the_log(
-        self, source: Path, tmp_path: Path
-    ) -> None:
-        output = tmp_path / "out"
-        main(argv(source, output, replay(tmp_path, CLEAN)))
-        assert "0 occurrence(s) remain" in log_of(output).read_text()
+class TestDefaults:
+    def test_the_agent_is_never_the_fake_by_default(self) -> None:
+        """A stand-in changes nothing and the run would still report success."""
+        from dr_agent.main import build_parser
 
-    def test_a_failure_is_recorded_in_the_log(
-        self, source: Path, tmp_path: Path
-    ) -> None:
-        output = tmp_path / "out"
-        output.mkdir()
-        (output / "leftover.txt").write_text("from an earlier run\n")
-        main(argv(source, output, replay(tmp_path, CLEAN)))
-        assert "the run failed" in log_of(output).read_text()
-
-    def test_the_configuration_is_written_beside_the_log(
-        self, source: Path, tmp_path: Path
-    ) -> None:
-        output = tmp_path / "out"
-        main(argv(source, output, replay(tmp_path, CLEAN)))
-        config = json.loads((output / ARTIFACT_DIR / "config.json").read_text())
-        assert config["agent_binary"] == "fake"
+        default = build_parser().get_default("agent")
+        assert default != "fake"
+        assert default == "opencode"

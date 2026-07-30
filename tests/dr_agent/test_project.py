@@ -14,6 +14,7 @@ from dr_agent.project import (
     init_checkpoint,
     prepare_workspace,
     revert,
+    stage_copy,
 )
 
 
@@ -193,6 +194,84 @@ class TestArtifactSurvival:
 
         tracked = run_command(["git", "ls-files"], cwd=workspace).stdout
         assert ARTIFACT_DIR not in tracked
+
+
+class TestInheritedHistory:
+    """A project arriving with a repository keeps it, and our commits extend it.
+
+    The delivered project carries the result, so an earlier stage's record of
+    what it did is not thrown away by ours.
+    """
+
+    def test_an_existing_repository_comes_along(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        _commit(source, "from an earlier stage")
+        workspace = prepare_workspace(source, tmp_path / "out")
+        assert (workspace / ".git").is_dir()
+
+    def test_our_checkpoints_land_on_top_of_it(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        _commit(source, "from an earlier stage")
+        workspace = prepare_workspace(source, tmp_path / "out")
+        assert init_checkpoint(workspace)
+
+        log = run_command(["git", "log", "--format=%s"], cwd=workspace).stdout
+        assert "dr-agent baseline" in log
+        assert "from an earlier stage" in log
+
+    def test_a_revert_cannot_reach_past_our_baseline(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        """The inherited commits are history, not something we may roll back into."""
+        _commit(source, "from an earlier stage")
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+
+        (workspace / "src" / "lib.rs").write_text("// a bad repair\n")
+        assert revert(workspace)
+        assert (workspace / "src" / "lib.rs").read_text() == "fn main() {}\n"
+
+    def test_a_project_without_one_still_gets_a_fresh_repository(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(source, tmp_path / "out")
+        assert init_checkpoint(workspace)
+
+        log = run_command(["git", "log", "--format=%s"], cwd=workspace).stdout
+        assert log.strip() == "dr-agent baseline"
+
+    def test_a_gitdir_pointing_elsewhere_is_dropped(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        """A worktree's `.git` is a file; copied, our commits would go to its repo."""
+        elsewhere = tmp_path / "somebody-elses"
+        elsewhere.mkdir()
+        (source / ".git").write_text(f"gitdir: {elsewhere}\n")
+
+        workspace = prepare_workspace(source, tmp_path / "out")
+        assert not (workspace / ".git").exists()
+        assert init_checkpoint(workspace)
+
+    def test_the_analyzer_s_throwaway_copy_carries_no_history(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        """It is instrumented and discarded, so the repository is dead weight."""
+        _commit(source, "from an earlier stage")
+        stage_copy(source, tmp_path / "staged")
+        assert not (tmp_path / "staged" / ".git").exists()
+
+
+def _commit(project: Path, message: str) -> None:
+    for argv in (
+        ["git", "init"],
+        ["git", "config", "user.email", "earlier@localhost"],
+        ["git", "config", "user.name", "earlier"],
+        ["git", "add", "-A"],
+        ["git", "commit", "-m", message],
+    ):
+        assert run_command(argv, cwd=project).ok, argv
 
 
 class TestDiff:

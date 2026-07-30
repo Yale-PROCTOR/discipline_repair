@@ -11,7 +11,10 @@ from dr_agent.command import run_command
 
 logger = logging.getLogger(__name__)
 
-_EXCLUDED_FROM_COPY = ("target", ".git", ARTIFACT_DIR)
+GIT_DIR = ".git"
+
+_EXCLUDED_FROM_COPY = ("target", GIT_DIR, ARTIFACT_DIR)
+_EXCLUDED_WITH_HISTORY = ("target", ARTIFACT_DIR)
 
 CHECKPOINT_MESSAGE = "dr-agent checkpoint"
 
@@ -20,16 +23,37 @@ class WorkspaceError(RuntimeError):
     """The output destination is unusable."""
 
 
-def stage_copy(source: Path, destination: Path) -> None:
-    """Copy a project tree, materialising symlinks and dropping build output."""
+def stage_copy(source: Path, destination: Path, *, keep_history: bool = False) -> None:
+    """Copy a project tree, materialising symlinks and dropping build output.
+
+    `keep_history` carries an existing repository across, so our checkpoints land
+    on top of whatever the project already recorded and go out with it.  Copies
+    made only to be thrown away -- the analyzer's staged tree -- do without.
+    """
     destination.parent.mkdir(parents=True, exist_ok=True)
+    excluded = _EXCLUDED_WITH_HISTORY if keep_history else _EXCLUDED_FROM_COPY
     shutil.copytree(
         source,
         destination,
         symlinks=False,
-        ignore=shutil.ignore_patterns(*_EXCLUDED_FROM_COPY),
+        ignore=shutil.ignore_patterns(*excluded),
         dirs_exist_ok=True,
     )
+    if keep_history:
+        _drop_a_borrowed_gitdir(destination)
+
+
+def _drop_a_borrowed_gitdir(project: Path) -> None:
+    """Remove a `.git` that only points at a repository living elsewhere.
+
+    A worktree or submodule has a `.git` file rather than a directory.  Copied,
+    it still refers to the original, and our commits would land in someone
+    else's repository.
+    """
+    borrowed = project / GIT_DIR
+    if borrowed.is_file():
+        borrowed.unlink()
+        logger.info("dropped a %s pointing outside the project", GIT_DIR)
 
 
 def check_destination(destination: Path) -> None:
@@ -49,7 +73,7 @@ def prepare_workspace(source: Path, destination: Path) -> Path:
         raise WorkspaceError(f"no Cargo.toml in input project: {source}")
 
     check_destination(destination)
-    stage_copy(source, destination)
+    stage_copy(source, destination, keep_history=True)
     logger.info("prepared workspace %s from %s", destination, source)
     return destination
 
@@ -69,10 +93,19 @@ def deliver(workspace: Path, destination: Path) -> Path:
 
 
 def init_checkpoint(project: Path) -> bool:
-    """Initialise the undo buffer.  Returns False if git is unavailable."""
+    """Initialise the undo buffer.  Returns False if git is unavailable.
+
+    `git init` over an inherited repository re-initialises it without touching
+    its history, so the baseline commit below simply extends what was there.
+    """
+    inherited = (project / GIT_DIR).is_dir()
     if not run_command(["git", "init"], cwd=project).ok:
         logger.warning("git init failed in %s; checkpointing disabled", project)
         return False
+    logger.info(
+        "checkpointing %s the project's own history",
+        "on top of" if inherited else "without",
+    )
     _configure_identity(project)
     _write_exclusions(project)
     return checkpoint(project, "dr-agent baseline")

@@ -16,8 +16,7 @@ from typing import Any
 from dr_agent import runner
 from dr_agent.config import RunConfig
 from dr_agent.envelope import ContractError, StageInput, StageOutput
-
-STAGE_ID = "discipline_repair"
+from dr_agent.runner import STAGE_ID
 
 _PASSED_THROUGH = (
     "max_iterations",
