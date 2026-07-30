@@ -157,10 +157,15 @@ def opencode(model: str | None = None) -> CliAgentBinary:
     return CliAgentBinary("opencode", argv)
 
 
-_FACTORIES: dict[str, Callable[[], AgentBinary]] = {
+def _fake(model: str | None = None) -> FakeAgentBinary:
+    del model  # the stand-in drives nothing, so there is no model to select
+    return FakeAgentBinary()
+
+
+_FACTORIES: dict[str, Callable[[str | None], AgentBinary]] = {
     "claude-code": claude_code,
     "opencode": opencode,
-    "fake": FakeAgentBinary,
+    "fake": _fake,
 }
 
 
@@ -168,12 +173,12 @@ def available() -> tuple[str, ...]:
     return tuple(sorted(_FACTORIES))
 
 
-def get_agent(name: str) -> AgentBinary:
-    """Look up an agent binary by name."""
+def get_agent(name: str, model: str | None = None) -> AgentBinary:
+    """Look up an agent binary by name, optionally pinning the model it uses."""
     try:
         factory = _FACTORIES[name]
     except KeyError:
         raise ValueError(
             f"unknown agent binary {name!r}; available: {', '.join(available())}"
         ) from None
-    return factory()
+    return factory(model)

@@ -39,6 +39,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="coding agent binary to drive",
     )
     parser.add_argument(
+        "--agent-model",
+        default=None,
+        help="pin the agent binary to this model (default: the binary's own)",
+    )
+    parser.add_argument(
         "--replay",
         type=Path,
         nargs="+",
@@ -100,6 +105,7 @@ def _config(args: argparse.Namespace) -> RunConfig:
         test_package=args.test_package,
         c_project=args.c_project,
         agent_binary=args.agent,
+        agent_model=args.agent_model,
         max_iterations=args.max_iterations,
         replay=tuple(args.replay or ()),
         analyzer_root=args.analyzer_root,

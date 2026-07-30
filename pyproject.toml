@@ -10,6 +10,7 @@ dependencies = [
 
 [project.scripts]
 main = "dr_agent.main:main"
+dr-stage = "dr_agent.stage:main"
 
 
 [build-system]

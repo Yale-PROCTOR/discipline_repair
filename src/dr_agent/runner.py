@@ -28,7 +28,7 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
     result = run_repair(
         config,
         instrumentation=instrumentation_for(config, artifacts),
-        agent=agents.get_agent(config.agent_binary),
+        agent=agents.get_agent(config.agent_binary, config.agent_model),
         tests=NullTestRunner(),
         artifacts=artifacts,
     )

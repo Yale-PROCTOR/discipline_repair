@@ -26,6 +26,13 @@ class RunConfig(BaseModel):
     agent_binary: str = "fake"
     """Which `AgentBinary` implementation to drive.  See `dr_agent.agents`."""
 
+    agent_model: str | None = None
+    """Model to pin the agent binary to.  Its own default when unset.
+
+    Only a model we actually passed may be reported to a caller, so this is also
+    what decides whether the stage can name one.
+    """
+
     max_iterations: int = Field(default=6, ge=1)
     """Total repair attempts across all targets."""
 

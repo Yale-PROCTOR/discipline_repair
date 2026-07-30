@@ -14,7 +14,6 @@ The compatibility rules the contract asks both sides to honour:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Literal, Self
 
@@ -175,16 +174,3 @@ class StageOutput(_Envelope):
         if self.status != "failure" and self.error is not None:
             raise ValueError(f"a {self.status} output must have 'error' null")
         return self
-
-
-def load_json(path: Path) -> dict[str, Any]:
-    """Read a JSON object, reporting anything else as a contract violation."""
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise ContractError(f"{path} does not exist") from None
-    except json.JSONDecodeError as error:
-        raise ContractError(f"{path} is not valid JSON: {error}") from None
-    if not isinstance(payload, dict):
-        raise ContractError(f"{path} must contain a JSON object")
-    return payload

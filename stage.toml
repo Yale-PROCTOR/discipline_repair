@@ -1,0 +1,24 @@
+id = "discipline_repair"
+version = "0.1.0"
+description = "Repair negative pointer offsets that block conversion to safe slice indexing."
+
+exec = ["dr-stage"]
+
+[requires]
+rust_project = "required"
+c_project    = "optional"
+# Optional, not required, because we do not support it yet.
+test_package = "optional"
+rule_set     = "unused"
+
+[produces]
+rust_project = true
+rule_set     = false
+
+# Documentation only; the stage validates its own config and ignores keys it does not know.
+[config]
+agent = { type = "string", default = "claude-code", doc = "coding agent binary to drive: claude-code, opencode, or fake" }
+model = { type = "string", default = "", doc = "pin the agent to this model; its own default when unset" }
+max_iterations = { type = "integer", default = 6, doc = "total repair attempts across all targets" }
+max_attempts_per_target = { type = "integer", default = 2, doc = "failures tolerated on one target before it is abandoned" }
+replay = { type = "array", default = [], doc = "testing: replay recorded instrumentation reports instead of running the analyzer" }

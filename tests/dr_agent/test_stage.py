@@ -1,0 +1,356 @@
+"""The stage entry point, against `proctor/docs/stage-contract.md`.
+
+Every path must end in an envelope: a stack trace and no `stage_output.json` is
+a contract violation, and the orchestrator reads `error` to decide whether the
+pipeline goes on.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dr_agent import cargo
+from dr_agent.artifacts import ARTIFACT_DIR, LOG_NAME
+from dr_agent.envelope import StageOutput
+from dr_agent.models import BuildResult
+from dr_agent.stage import STAGE_VERSION, main
+
+CLEAN: dict[str, Any] = {"occurrences": []}
+ONE_SITE: dict[str, Any] = {
+    "occurrences": [
+        {"file": "src/lib.rs", "span": 81, "value": -558, "function": "dequantize"}
+    ]
+}
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    project = tmp_path / "in" / "rust"
+    (project / "src").mkdir(parents=True)
+    (project / "Cargo.toml").write_text("[package]\nname = 'bench'\n")
+    (project / "src" / "lib.rs").write_text("// original\n")
+    (project / "proctor.toml").write_text('target_kind = "library"\n')
+    return project
+
+
+@pytest.fixture
+def passing_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        cargo, "build", lambda project, **_: BuildResult(ok=True, exit_code=0)
+    )
+
+
+class Envelope:
+    """One stage invocation, laid out the way the orchestrator lays it out."""
+
+    def __init__(self, tmp_path: Path, source: Path) -> None:
+        self.root = tmp_path
+        self.source = source
+        self.rust_out = tmp_path / "out" / "rust"
+        self.artifacts = tmp_path / "out" / "artifacts"
+        self.workdir = tmp_path / "work"
+        self.artifacts.mkdir(parents=True)
+        self.workdir.mkdir(parents=True)
+        self.input = tmp_path / "stage_input.json"
+        self.output = tmp_path / "stage_output.json"
+
+    def write(self, **overrides: Any) -> Envelope:
+        payload: dict[str, Any] = {
+            "schema_version": 1,
+            "run_id": "test-run",
+            "stage_id": "discipline_repair",
+            "stage_index": 3,
+            "item": "Public-Tests/B01_organic/dequantize_granule_lib",
+            "inputs": {
+                "c_project": None,
+                "rust_project": str(self.source),
+                "test_package": None,
+                "rule_set": None,
+            },
+            "outputs": {
+                "rust_project": str(self.rust_out),
+                "rule_set": None,
+                "artifacts_dir": str(self.artifacts),
+            },
+            "config": {"agent": "fake"},
+            "framework": {"workdir": str(self.workdir)},
+        }
+        payload.update(overrides)
+        self.input.write_text(json.dumps(payload))
+        return self
+
+    def reports(self, *payloads: dict[str, Any]) -> list[str]:
+        paths: list[str] = []
+        for index, payload in enumerate(payloads):
+            path = self.root / f"report-{index}.json"
+            path.write_text(json.dumps(payload))
+            paths.append(str(path))
+        return paths
+
+    def run(self) -> int:
+        return main(["--input", str(self.input), "--output", str(self.output)])
+
+    def result(self) -> StageOutput:
+        return StageOutput.read(self.output)
+
+
+@pytest.fixture
+def envelope(tmp_path: Path, source: Path) -> Envelope:
+    return Envelope(tmp_path, source)
+
+
+class TestASuccessfulRun:
+    def test_a_clean_project_still_produces_the_output(
+        self, envelope: Envelope
+    ) -> None:
+        """The orchestrator named a destination; we honour it even with no work."""
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        assert envelope.run() == 0
+
+        result = envelope.result()
+        assert result.status == "success"
+        assert result.error is None
+        assert (envelope.rust_out / "Cargo.toml").exists()
+
+    def test_the_stage_id_echoes_the_input(self, envelope: Envelope) -> None:
+        envelope.write(
+            stage_id="discipline_repair_v2",
+            config={"agent": "fake", "replay": envelope.reports(CLEAN)},
+        )
+        envelope.run()
+        assert envelope.result().stage_id == "discipline_repair_v2"
+
+    def test_the_reported_outputs_are_where_things_went(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+
+        outputs = envelope.result().outputs
+        assert outputs.rust_project == envelope.rust_out
+        assert outputs.artifacts_dir == envelope.artifacts
+
+    def test_the_input_project_is_untouched(self, envelope: Envelope) -> None:
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+        assert (envelope.source / "src" / "lib.rs").read_text() == "// original\n"
+
+    def test_the_manifest_travels_with_the_project(self, envelope: Envelope) -> None:
+        """Case A changes no wrappers, so proctor.toml passes through unedited."""
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+        assert (envelope.rust_out / "proctor.toml").read_text() == (
+            'target_kind = "library"\n'
+        )
+
+
+class TestPlacement:
+    """Nothing of ours belongs in the deliverable or in the input tree."""
+
+    def test_evidence_goes_to_the_artifacts_dir(self, envelope: Envelope) -> None:
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+
+        assert (envelope.artifacts / LOG_NAME).exists()
+        assert (envelope.artifacts / "config.json").exists()
+        assert (envelope.artifacts / "report.json").exists()
+        assert not (envelope.rust_out / ARTIFACT_DIR).exists()
+
+    def test_the_log_is_named_relative_to_the_artifacts_dir(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+
+        logs = envelope.result().logs
+        assert logs == (LOG_NAME,)
+        assert (envelope.artifacts / logs[0]).exists()
+
+    def test_scratch_goes_to_the_framework_workdir(self, envelope: Envelope) -> None:
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+        assert list(envelope.workdir.glob("dr-workspace-*"))
+
+    def test_evidence_falls_back_beside_the_output(self, envelope: Envelope) -> None:
+        """artifacts_dir is optional in the envelope, so we need somewhere to go."""
+        envelope.write(
+            outputs={
+                "rust_project": str(envelope.rust_out),
+                "rule_set": None,
+                "artifacts_dir": None,
+            },
+            config={"agent": "fake", "replay": envelope.reports(CLEAN)},
+        )
+        assert envelope.run() == 0
+        assert (envelope.rust_out / ARTIFACT_DIR / LOG_NAME).exists()
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestPartialRepair:
+    def test_occurrences_left_behind_are_reported_not_failed(
+        self, envelope: Envelope
+    ) -> None:
+        """The project still builds, so a partial repair is worth passing on."""
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(ONE_SITE)})
+        assert envelope.run() == 0
+
+        result = envelope.result()
+        assert result.status == "success"
+        assert result.metrics["baseline_occurrences"] == 1
+        assert result.metrics["remaining_occurrences"] == 1
+        assert result.metrics["repaired_all"] is False
+        assert result.metrics["unrepaired_targets"] == 1
+
+    def test_a_full_repair_says_so(self, envelope: Envelope) -> None:
+        envelope.write(
+            config={"agent": "fake", "replay": envelope.reports(ONE_SITE, CLEAN)}
+        )
+        envelope.run()
+
+        metrics = envelope.result().metrics
+        assert metrics["repaired_all"] is True
+        assert metrics["remaining_occurrences"] == 0
+        assert metrics["iterations"] == 1
+
+
+class TestFailure:
+    def test_an_unreadable_envelope_still_produces_one(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.input.write_text("{not json")
+        assert envelope.run() == 1
+
+        result = envelope.result()
+        assert result.status == "failure"
+        assert result.error
+        assert result.stage_version == STAGE_VERSION
+
+    def test_a_missing_input_project_is_refused_by_name(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.write(
+            inputs={
+                "c_project": None,
+                "rust_project": None,
+                "test_package": None,
+                "rule_set": None,
+            }
+        )
+        assert envelope.run() == 1
+        assert "inputs.rust_project" in (envelope.result().error or "")
+
+    def test_a_missing_output_destination_is_refused_by_name(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.write(
+            outputs={"rust_project": None, "rule_set": None, "artifacts_dir": None}
+        )
+        assert envelope.run() == 1
+        assert "outputs.rust_project" in (envelope.result().error or "")
+
+    def test_a_run_that_cannot_start_reports_why(self, envelope: Envelope) -> None:
+        """The reason has to survive: `error` is all the orchestrator sees."""
+        envelope.source.joinpath("Cargo.toml").unlink()
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        assert envelope.run() == 1
+        assert "no Cargo.toml" in (envelope.result().error or "")
+
+    def test_a_bad_config_value_is_a_failure_not_a_crash(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.write(config={"agent": "fake", "max_iterations": 0})
+        assert envelope.run() == 1
+        assert envelope.result().status == "failure"
+
+    def test_nothing_reaches_the_console(
+        self, envelope: Envelope, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        envelope.source.joinpath("Cargo.toml").unlink()
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == ""
+
+
+class TestConfigTable:
+    def test_unknown_keys_are_ignored(self, envelope: Envelope) -> None:
+        """The config table evolves additively, like the envelope around it."""
+        envelope.write(
+            config={
+                "agent": "fake",
+                "replay": envelope.reports(CLEAN),
+                "invented_later": 12,
+            }
+        )
+        assert envelope.run() == 0
+
+    def test_what_took_effect_is_reported(self, envelope: Envelope) -> None:
+        envelope.write(
+            config={
+                "agent": "fake",
+                "max_iterations": 3,
+                "replay": envelope.reports(CLEAN),
+            }
+        )
+        envelope.run()
+
+        used = envelope.result().config_used
+        assert used["agent"] == "fake"
+        assert used["max_iterations"] == 3
+        assert used["max_attempts_per_target"] == 2
+
+    def test_a_pinned_model_is_reported(self, envelope: Envelope) -> None:
+        envelope.write(
+            config={
+                "agent": "opencode",
+                "model": "anthropic/claude-opus-4-8",
+                "replay": envelope.reports(CLEAN),
+            },
+            framework={
+                "workdir": str(envelope.workdir),
+                "llm": {"provider": "anthropic", "model": "ignored-when-config-wins"},
+            },
+        )
+        envelope.run()
+
+        models = envelope.result().models
+        assert len(models) == 1
+        assert models[0].provider == "anthropic"
+        assert models[0].model == "anthropic/claude-opus-4-8"
+
+    def test_the_framework_default_model_is_used_when_config_names_none(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.write(
+            config={"agent": "opencode", "replay": envelope.reports(CLEAN)},
+            framework={
+                "workdir": str(envelope.workdir),
+                "llm": {"provider": "anthropic", "model": "claude-opus-4-8"},
+            },
+        )
+        envelope.run()
+        assert envelope.result().models[0].model == "claude-opus-4-8"
+
+    def test_an_unpinned_model_is_not_invented(self, envelope: Envelope) -> None:
+        """The binary chooses its own and we cannot observe it, so we say nothing."""
+        envelope.write(config={"agent": "opencode", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+
+        result = envelope.result()
+        assert result.models == ()
+        assert "not reported" in result.metadata["model"]
+
+    def test_usage_is_null_with_a_reason(self, envelope: Envelope) -> None:
+        """A fabricated zero would be worse than an honest absence."""
+        envelope.write(config={"agent": "opencode", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+
+        result = envelope.result()
+        assert result.usage is None
+        assert "not measured" in result.metadata["usage"]
