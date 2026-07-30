@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from dr_agent import cargo
@@ -46,18 +48,39 @@ def run_repair(
     workspace cannot reach the input, and the result is delivered at the end.
     """
     project_ops.check_destination(config.output)
+    with _staging(config) as staging:
+        try:
+            return _iterate(
+                config,
+                project_ops.prepare_workspace(config.rust_project, staging / "project"),
+                instrumentation=instrumentation,
+                agent=agent,
+                tests=tests,
+                artifacts=artifacts,
+            )
+        finally:
+            # Only once there is something to deliver: a failure staging the
+            # input would otherwise be reported as a missing directory.
+            if (staging / "project").exists():
+                project_ops.deliver(staging / "project", config.output)
+
+
+@contextmanager
+def _staging(config: RunConfig) -> Iterator[Path]:
+    """A directory to work in, outside both the input and the output.
+
+    A caller-supplied `workdir` is scratch space someone else owns -- the pipeline
+    pre-creates it -- so we take a fresh directory inside it and leave it behind.
+    """
+    if config.workdir is not None:
+        config.workdir.mkdir(parents=True, exist_ok=True)
+        yield Path(tempfile.mkdtemp(prefix="dr-workspace-", dir=config.workdir))
+        return
+
     staging = Path(tempfile.mkdtemp(prefix="dr-workspace-"))
     try:
-        return _iterate(
-            config,
-            project_ops.prepare_workspace(config.rust_project, staging / "project"),
-            instrumentation=instrumentation,
-            agent=agent,
-            tests=tests,
-            artifacts=artifacts,
-        )
+        yield staging
     finally:
-        project_ops.deliver(staging / "project", config.output)
         shutil.rmtree(staging, ignore_errors=True)
 
 

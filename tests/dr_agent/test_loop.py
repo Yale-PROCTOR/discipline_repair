@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from dr_agent import cargo
+from dr_agent import project as project_ops
 from dr_agent.agents import FakeAgentBinary
 from dr_agent.artifacts import RunArtifacts, iteration_slug
 from dr_agent.config import RunConfig
@@ -289,6 +290,48 @@ class TestStaging:
                 tests=ScriptedTestRunner(PASSING),
             )
         assert (config.output / "src" / "lib.rs").read_text() == "// half done\n"
+
+    def test_an_unusable_input_reports_itself(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        """The delivery step must not bury the reason staging failed."""
+        with pytest.raises(project_ops.WorkspaceError, match="no Cargo.toml"):
+            run_repair(
+                config.model_copy(update={"rust_project": tmp_path / "not-a-crate"}),
+                instrumentation=ReplayInstrumentation([report(81)]),
+                agent=FakeAgentBinary(),
+                tests=ScriptedTestRunner(PASSING),
+            )
+
+    def test_a_given_workdir_holds_the_staging_copy(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        """Scratch belongs in the workdir a caller provides, never in the output."""
+        workdir = tmp_path / "work"
+        run_repair(
+            config.model_copy(update={"workdir": workdir}),
+            instrumentation=ReplayInstrumentation([report(81), report()]),
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        staged = list(workdir.glob("dr-workspace-*/project"))
+        assert len(staged) == 1
+        assert not (config.output / "dr-workspace").exists()
+
+    def test_a_workdir_is_left_behind_for_inspection(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        """It is someone else's directory; we add to it rather than clean it out."""
+        workdir = tmp_path / "work"
+        workdir.mkdir()
+        (workdir / "not-ours.txt").write_text("placed by the caller\n")
+        run_repair(
+            config.model_copy(update={"workdir": workdir}),
+            instrumentation=ReplayInstrumentation([report(81), report()]),
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert (workdir / "not-ours.txt").exists()
 
 
 @pytest.mark.usefixtures("passing_build")

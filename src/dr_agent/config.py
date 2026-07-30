@@ -6,6 +6,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class RunConfig(BaseModel):
+    """Everything one repair run needs.
+
+    Both entry points build one of these and nothing else: the CLI from its flags,
+    the stage from its input envelope.
+    """
+
     model_config = ConfigDict(frozen=True)
 
     rust_project: Path
@@ -36,3 +42,23 @@ class RunConfig(BaseModel):
 
     instrument_timeout_s: float = Field(default=900.0, gt=0)
     """Covers a full instrumentation pass: a rewriting build, then the run."""
+
+    replay: tuple[Path, ...] = ()
+    """Recorded reports, replayed in place of the instrumentation tool."""
+
+    analyzer_root: Path | None = None
+    """`ptr_offset_analyzer` checkout.  The vendored copy when unset."""
+
+    instrument_run: tuple[str, ...] = ()
+    """Command exercising the instrumented project.
+
+    The analyzer's own default is used when this is empty.
+    """
+
+    keep_instrument_workspaces: bool = False
+
+    workdir: Path | None = None
+    """Root for the staging copy.  A temporary directory is used when unset."""
+
+    artifacts_dir: Path | None = None
+    """Where the run's evidence goes.  `<output>/.dr_agent` when unset."""

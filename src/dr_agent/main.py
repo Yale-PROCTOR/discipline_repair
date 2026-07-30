@@ -5,15 +5,10 @@ import logging
 import sys
 from pathlib import Path
 
-from dr_agent import agents
-from dr_agent.analyzer import DEFAULT_RUN_ARGV, PtrOffsetAnalyzer
+from dr_agent import agents, runner
+from dr_agent.analyzer import DEFAULT_RUN_ARGV
 from dr_agent.artifacts import ARTIFACT_DIR, RunArtifacts, redirect_streams
 from dr_agent.config import RunConfig
-from dr_agent.instrument import ReplayInstrumentation
-from dr_agent.loop import run_repair
-from dr_agent.models import RunResult
-from dr_agent.ports import Instrumentation
-from dr_agent.testrunner import NullTestRunner
 
 logger = logging.getLogger(__name__)
 
@@ -85,15 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             force=True,
         )
         try:
-            config = RunConfig(
-                rust_project=args.rust_project,
-                output=args.output,
-                test_package=args.test_package,
-                c_project=args.c_project,
-                agent_binary=args.agent,
-                max_iterations=args.max_iterations,
-            )
-            result = _repair(config, args, artifacts)
+            result = runner.run(_config(args), artifacts)
         except Exception:
             logger.exception("the run failed")
             return 1
@@ -106,59 +93,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result.repaired_all else 1
 
 
-def _repair(
-    config: RunConfig, args: argparse.Namespace, artifacts: RunArtifacts
-) -> RunResult:
-    artifacts.write_model("config.json", config)
-
-    instrumentation: Instrumentation = (
-        ReplayInstrumentation.from_files(args.replay)
-        if args.replay
-        else PtrOffsetAnalyzer(
-            args.analyzer_root,
-            run_argv=args.instrument_run,
-            timeout_s=config.instrument_timeout_s,
-            artifacts=artifacts.path("instrument"),
-            work_root=(
-                artifacts.path("workspaces")
-                if args.keep_instrument_workspaces
-                else None
-            ),
-        )
+def _config(args: argparse.Namespace) -> RunConfig:
+    return RunConfig(
+        rust_project=args.rust_project,
+        output=args.output,
+        test_package=args.test_package,
+        c_project=args.c_project,
+        agent_binary=args.agent,
+        max_iterations=args.max_iterations,
+        replay=tuple(args.replay or ()),
+        analyzer_root=args.analyzer_root,
+        instrument_run=tuple(args.instrument_run),
+        keep_instrument_workspaces=args.keep_instrument_workspaces,
     )
-
-    result = run_repair(
-        config,
-        instrumentation=instrumentation,
-        agent=agents.get_agent(config.agent_binary),
-        tests=NullTestRunner(),
-        artifacts=artifacts,
-    )
-
-    artifacts.write_model("report.json", result)
-    _report(result)
-    return result
-
-
-def _report(result: RunResult) -> None:
-    lines = ""
-
-    lines += f"baseline occurrences: {len(result.baseline.occurrences)}\n"
-    lines += f"remaining occurrences: {len(result.final.occurrences)}\n"
-    lines += f"iterations: {len(result.iterations)}\n"
-
-    for record in result.iterations:
-        index = record.index
-        label = record.target.label
-        verdict = record.verdict
-        status = "accepted" if verdict and verdict.accepted else "rejected"
-        detail = "; ".join(verdict.reasons) if verdict and verdict.reasons else ""
-        lines += f"  {index}. {label}: {status} {detail}\n"
-
-    if result.unrepaired:
-        lines += f"unrepaired targets: {', '.join(result.unrepaired)}"
-
-    logger.info(f"Report:\n{lines}")
 
 
 if __name__ == "__main__":
