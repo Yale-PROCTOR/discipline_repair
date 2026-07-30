@@ -2,8 +2,7 @@
 
 The tool works in two phases: a wrapped `cargo check` rewrites every raw-pointer
 `.offset()` call in place, then the program is run and the shim appends a JSON line
-per negative offset.  `notes/ptr_offset_analyzer/instructions.md` records its
-behaviour in detail.
+per negative offset.
 """
 
 from __future__ import annotations

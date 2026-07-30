@@ -74,18 +74,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Repair one project.  The exit code is the caller's only signal."""
     args = build_parser().parse_args(argv)
-
-    config = RunConfig(
-        rust_project=args.rust_project,
-        output=args.output,
-        test_package=args.test_package,
-        c_project=args.c_project,
-        agent_binary=args.agent,
-        max_iterations=args.max_iterations,
-    )
-    artifacts = RunArtifacts(config.output / ARTIFACT_DIR)
-    print(f"recording this run in {artifacts.log}", file=sys.stderr)
+    artifacts = RunArtifacts(args.output / ARTIFACT_DIR)
 
     with redirect_streams(artifacts.log):
         logging.basicConfig(
@@ -93,15 +84,26 @@ def main(argv: list[str] | None = None) -> int:
             format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
             force=True,
         )
-        result = _repair(config, args, artifacts)
+        try:
+            config = RunConfig(
+                rust_project=args.rust_project,
+                output=args.output,
+                test_package=args.test_package,
+                c_project=args.c_project,
+                agent_binary=args.agent,
+                max_iterations=args.max_iterations,
+            )
+            result = _repair(config, args, artifacts)
+        except Exception:
+            logger.exception("the run failed")
+            return 1
 
-    remaining = len(result.final.occurrences)
-    print(
-        f"{'repaired' if result.repaired_all else 'incomplete'}: "
-        f"{remaining} occurrence(s) remain, see {artifacts.log}",
-        file=sys.stderr,
-    )
-    return 0 if result.repaired_all else 1
+        logger.info(
+            "%s: %d occurrence(s) remain",
+            "repaired" if result.repaired_all else "incomplete",
+            len(result.final.occurrences),
+        )
+        return 0 if result.repaired_all else 1
 
 
 def _repair(
