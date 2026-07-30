@@ -34,31 +34,26 @@ driver, e.g. the orchestrator or a custom script.
 
 ## Two ways in
 
-Both build the same `RunConfig` and run the same loop.
+They differ only in how the configuration arrives.
 
 **`main`** -- flags, for local development:
 
 ```bash
-uv run main --rust-project <project> --output <destination> --agent opencode
+uv run main --rust-project <project> --run-dir <directory> --agent opencode
 ```
 
-Exit code is `0` when every occurrence was repaired, `1` otherwise.
-
-**`dr-stage`** -- the proctor stage contract, for the orchestrator.
-`stage.toml` declares what we consume and produce:
+**`dr-stage`** -- the proctor stage contract, for the orchestrator. `stage.toml` declares
+what we consume and produce:
 
 ```bash
 uv run dr-stage --input stage_input.json --output stage_output.json
 ```
 
-Note `--output` means different things: the repaired project to `main`, the output
-envelope to `dr-stage`. That is why they are separate entry points rather than one with a
-flag.
-
-The stage reports a completed run as `success` whatever it managed to repair, with the
-residue in `metrics`; a partial repair still leaves a project the rest of the pipeline can
-use. Only a run that could not finish is a `failure`, and it says why in `error`. Exit
-code is `0` unless the status is `failure`.
+Either way, a run that finished is a `success` whatever it managed to repair, with the
+residue in `metrics` -- a partial repair still leaves a project the rest of the pipeline
+can use. Only a run that could not finish is a `failure`, and it says why in `error`.
+**Exit code is `0` unless the status is `failure`**; what is left over is in the envelope,
+not in the exit code.
 
 ## Setup
 
@@ -67,7 +62,11 @@ Python >= 3.13, managed with `uv`. The sole runtime dependency is `pydantic`.
 ```bash
 uv sync
 uv run pre-commit install --hook-type pre-commit --hook-type pre-push
-uv run main --help  # the options
+
+# install ptr_offset_analyzer
+mkdir -p src/resources
+cd src/resources
+git clone git@github.com:Yale-PROCTOR/ptr_offset_analyzer.git
 ```
 
 A real run additionally needs `cargo` and `rustup` with a nightly toolchain, the
@@ -76,22 +75,34 @@ A real run additionally needs `cargo` and `rustup` with a nightly toolchain, the
 instead -- `--replay` on the CLI, `config.replay` in a stage envelope -- which exercises
 everything but the tool and the agent.
 
-## Evidence output
+## What a run leaves behind
 
 Nothing reaches the terminal, on either the success or the failure path -- the exit code
-and, for the stage, the output envelope are the whole report. Everything else is written
-under `<output>/.dr_agent/`, or under the `artifacts_dir` a stage envelope names:
+and the envelope are the whole report. `--run-dir` is laid out the way the orchestrator
+lays out a stage, so nothing of ours ends up inside the project being handed on:
 
 ```
-.dr_agent/
-  log.err              every stream the process writes
-  config.json          the configuration this run used
-  baseline.json        the first instrumentation report
-  report.json          the outcome of the whole run
-  instrument/NNN/      one directory per instrumentation pass
-  iterations/NN-<target>/
-                       prompt.md, before.json, after.json, verdict.json,
-                       agent.stdout, agent.stderr, attempt.diff
+<run-dir>/
+  out/
+    rust/              the repaired project -- the deliverable, and only that
+    artifacts/
+      stage_output.json  status, metrics, error
+      log.err            every stream the process writes
+      config.json        the configuration this run used
+      baseline.json      the first instrumentation report
+      report.json        the outcome in full
+      instrument/NNN/    one directory per instrumentation pass
+      iterations/NN-<target>/
+                         prompt.md, before.json, after.json, verdict.json,
+                         agent.stdout, agent.stderr, attempt.diff
+  work/                staging copies; scratch, not output
 ```
 
 A missing `attempt.diff` means the agent changed nothing.
+
+A stage envelope names these three places itself, and they need not be siblings; the
+layout above is what the CLI picks when nobody says otherwise.
+
+The delivered project keeps its version history: a project arriving with a repository
+carries it across, our checkpoints extend it, and the result goes out with the project --
+so an earlier stage's record of what it did survives ours.
