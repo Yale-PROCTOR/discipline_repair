@@ -17,7 +17,8 @@ from dr_agent import cargo
 from dr_agent.artifacts import ARTIFACT_DIR, LOG_NAME
 from dr_agent.envelope import StageOutput
 from dr_agent.models import BuildResult
-from dr_agent.stage import STAGE_VERSION, main
+from dr_agent.runner import STAGE_VERSION
+from dr_agent.stage import main
 
 CLEAN: dict[str, Any] = {"occurrences": []}
 ONE_SITE: dict[str, Any] = {

@@ -26,6 +26,9 @@ class RunConfig(BaseModel):
     agent_binary: str = "fake"
     """Which `AgentBinary` implementation to drive.  See `dr_agent.agents`."""
 
+    agent_provider: str | None = None
+    """Who serves `agent_model`.  The binary's own name when unset."""
+
     agent_model: str | None = None
     """Model to pin the agent binary to.  Its own default when unset.
 
