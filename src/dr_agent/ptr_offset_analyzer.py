@@ -162,7 +162,7 @@ class PtrOffsetAnalyzer:
 
             log = work / LOG_NAME
             run_argv = (
-                ("cargo", "check", "--manifest-path", "{manifest}")
+                ("cargo", "build", "--manifest-path", "{manifest}")
                 if compile_only
                 else None
             )
@@ -365,7 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--compile-only",
         action="store_true",
         help=(
-            "only run compilation/static instrumentation check (cargo check), "
+            "only run compilation/static instrumentation pass (cargo build), "
             "skipping dynamic execution"
         ),
     )

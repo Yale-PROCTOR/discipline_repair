@@ -360,7 +360,7 @@ class TestCli:
             ["--rust-project", str(project), "--compile-only"]
         )
         assert exit_code == 0
-        assert tool.calls[-1][0][:2] == ("cargo", "check")
+        assert tool.calls[-1][0][:2] == ("cargo", "build")
 
     def test_cli_instrument_run_custom_command(
         self, project: Path, tool: FakeTool
