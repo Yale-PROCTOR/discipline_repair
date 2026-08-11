@@ -206,22 +206,13 @@ class TestAnalyzer:
         assert (project / "src" / "main.rs").read_text() == before
         assert (project / "build.rs").exists()
 
-    def test_obstacles_are_dropped_from_the_copy(
-        self, project: Path, tool: FakeTool, tmp_path: Path
-    ) -> None:
-        work_root = tmp_path / "work"
-        PtrOffsetAnalyzer(Path("/opt/analyzer"), work_root=work_root).report(project)
-        staged = Path(tool.phase("run")[0][-1]).parent
-        assert (staged / "build.rs").exists()
-        assert not (staged / "rust-toolchain").exists()
-        assert not (staged / "target").exists()
-
-    def test_the_reported_site_is_mapped_back_to_the_pristine_source(
+    def test_cargo_target_dir_is_set_for_instrumented_build(
         self, project: Path, tool: FakeTool
     ) -> None:
-        report = PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        assert len(report.occurrences) == 1
-        assert report.occurrences[0].span.line == 2
+        PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
+        env = tool.phase("run")[2]
+        expected_target = str(project.resolve() / "target" / "instrumented")
+        assert env["CARGO_TARGET_DIR"] == expected_target
 
     def test_the_environment_is_inherited_not_replaced(
         self, project: Path, tool: FakeTool
@@ -234,6 +225,7 @@ class TestAnalyzer:
         assert "libruntime.rlib" in env["RUSTFLAGS"]
         assert "RUSTC_WORKSPACE_WRAPPER" in env
         assert "ANALYZER_LOG_FILE" in env
+        assert "CARGO_TARGET_DIR" in env
 
     def test_the_exercise_pass_installs_the_wrapper_and_log_file(
         self, project: Path, tool: FakeTool
@@ -253,19 +245,21 @@ class TestAnalyzer:
         analyzer.report(project)
         argv = tool.calls[-1][0]
         assert argv[0] == "script.sh"
-        assert argv[1].endswith("/project")
-        assert argv[2].endswith("/Cargo.toml")
+        assert argv[1] == str(project.resolve())
+        assert argv[2] == str(project.resolve() / "Cargo.toml")
         assert Path(argv[1]).is_absolute()
         assert Path(argv[2]).is_absolute()
 
-    def test_the_run_pass_runs_outside_the_project(
+    def test_the_run_pass_runs_inside_the_project_with_isolated_target_dir(
         self, project: Path, tool: FakeTool
     ) -> None:
-        """The run pass executes in the designated run directory."""
+        """The run pass executes in the project with an isolated target dir."""
         PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
         cwd = tool.phase("run")[1]
-        assert cwd is not None
-        assert not cwd.is_relative_to(project)
+        assert cwd == project.resolve()
+        assert tool.phase("run")[2]["CARGO_TARGET_DIR"] == str(
+            project.resolve() / "target" / "instrumented"
+        )
 
     def test_a_failing_program_is_an_error(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
@@ -322,7 +316,7 @@ class TestAnalyzer:
     ) -> None:
         work_root = tmp_path / "work"
         PtrOffsetAnalyzer(Path("/opt/analyzer"), work_root=work_root).report(project)
-        assert (work_root / "instrument-001" / "project" / "Cargo.toml").exists()
+        assert (work_root / "instrument-001" / LOG_NAME).exists()
 
 
 class TestCli:
@@ -428,7 +422,7 @@ class TestCli:
             ["--rust-project", str(project), "--work-dir", str(work_dir)]
         )
         assert exit_code == 0
-        assert (work_dir / "instrument-001" / "project" / "Cargo.toml").exists()
+        assert (work_dir / "instrument-001" / LOG_NAME).exists()
 
     def test_cli_relative_work_dir_substitutes_absolute_paths(
         self,

@@ -16,7 +16,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from dr_agent import project as project_ops
 from dr_agent.artifacts import setup_logging
 from dr_agent.command import CommandResult, run_command
 from dr_agent.instrument import InstrumentationError
@@ -33,8 +32,6 @@ LOG_NAME = "PTR_ANALYSIS.jsonl"
 
 DEFAULT_RUN_ARGV = ("cargo", "run", "--manifest-path", "{manifest}")
 DEFAULT_TOOLCHAIN = "nightly"
-
-_OBSTACLES = ("rust-toolchain", "rust-toolchain.toml")
 
 _FRAME = re.compile(
     r"^\s*\d+:\s+(?P<symbol>\S.*?)\n\s+at (?P<file>.+):(?P<line>\d+):(?P<column>\d+)$",
@@ -124,10 +121,11 @@ def build_report(
 
 
 class PtrOffsetAnalyzer:
-    """Drives the analyzer over a throwaway copy of the project.
+    """Drives the analyzer directly over a project.
 
-    The tool rewrites sources in memory using VirtualFileLoader, so it is never
-    pointed at the workspace the agent edits.
+    The tool rewrites sources in memory using VirtualFileLoader, so sources on
+    disk are never modified. `CARGO_TARGET_DIR` isolates instrumented build
+    artifacts under `project/target/instrumented`.
     """
 
     name = "ptr-offset"
@@ -155,18 +153,23 @@ class PtrOffsetAnalyzer:
         self, project: Path, *, compile_only: bool = False
     ) -> InstrumentationReport:
         self._build_tool()
-        with self._workdir() as work:
-            staged = work / "project"
-            project_ops.stage_copy(project, staged)
-            _clear_obstacles(staged)
+        project_abs = project.resolve()
+        target_dir = project_abs / "target" / "instrumented"
 
+        with self._workdir() as work:
             log = work / LOG_NAME
             run_argv = (
                 ("cargo", "build", "--manifest-path", "{manifest}")
                 if compile_only
                 else None
             )
-            exercise = self._exercise(staged, cwd=work, log=log, override_argv=run_argv)
+            exercise = self._exercise(
+                project_abs,
+                cwd=project_abs,
+                log=log,
+                target_dir=target_dir,
+                override_argv=run_argv,
+            )
             self._keep(exercise, log=log)
 
             if not exercise.ok:
@@ -182,7 +185,7 @@ class PtrOffsetAnalyzer:
                 logger.info("no negative offsets logged for %s", project)
                 return InstrumentationReport()
 
-            report = build_report(parse_log(log.read_text()), root=staged)
+            report = build_report(parse_log(log.read_text()), root=project_abs)
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
 
@@ -222,35 +225,44 @@ class PtrOffsetAnalyzer:
 
     def _exercise(
         self,
-        staged: Path,
+        project: Path,
         *,
         cwd: Path,
         log: Path,
+        target_dir: Path,
         override_argv: Sequence[str] | None = None,
     ) -> CommandResult:
         """Run the instrumented program or check pass, appending to `log`."""
-        staged_abs = staged.resolve()
+        project_abs = project.resolve()
         run_argv = override_argv if override_argv is not None else self._run_argv
         argv = []
         for part in run_argv:
             if part == "{manifest}":
-                argv.append(str(staged_abs / "Cargo.toml"))
+                argv.append(str(project_abs / "Cargo.toml"))
             elif part == "{project}":
-                argv.append(str(staged_abs))
+                argv.append(str(project_abs))
             else:
                 argv.append(part)
         return run_command(
             argv,
             cwd=cwd,
             timeout_s=self._timeout_s,
-            env=self._env(wrapper=True, log=log),
+            env=self._env(wrapper=True, log=log, target_dir=target_dir),
         )
 
-    def _env(self, *, wrapper: bool = False, log: Path | None = None) -> dict[str, str]:
+    def _env(
+        self,
+        *,
+        wrapper: bool = False,
+        log: Path | None = None,
+        target_dir: Path | None = None,
+    ) -> dict[str, str]:
         """`run_command` replaces the environment, so inherit it explicitly.
 
         `RUSTUP_TOOLCHAIN` overrides any pin the project carries: the instrumenter
         is dynamically linked against its own toolchain's `librustc_driver`.
+        `CARGO_TARGET_DIR` isolates instrumented build artifacts under
+        `project/target/instrumented`.
         """
         runtime = self._root / "runtime" / "target" / "release"
         env = dict(os.environ)
@@ -263,6 +275,8 @@ class PtrOffsetAnalyzer:
             env["RUSTC_WORKSPACE_WRAPPER"] = str(
                 self._root / "instrumenter" / "target" / "release" / "instrumenter"
             )
+            if target_dir is not None:
+                env["CARGO_TARGET_DIR"] = str(target_dir)
         if log is not None:
             env["ANALYZER_LOG_FILE"] = str(log)
         return env
@@ -327,20 +341,6 @@ def _relative(value: str, root: Path | None) -> str:
 def _function_name(symbol: str) -> str:
     """Reduce a backtrace symbol to the function's own name."""
     return symbol.split("::{{closure}}")[0].rsplit("::", 1)[-1]
-
-
-def _clear_obstacles(staged: Path) -> None:
-    """Remove toolchain pin files from the staged project copy.
-
-    `rust-toolchain` and `rust-toolchain.toml` displace the host nightly
-    toolchain against which the instrumenter is dynamically linked.  `build.rs`
-    is retained as the compiler callback allows compilation to continue.
-    """
-    for name in _OBSTACLES:
-        path = staged / name
-        if path.exists():
-            path.unlink()
-            logger.debug("removed %s from the staged copy", name)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -412,6 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for running ptr_offset_analyzer standalone."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
