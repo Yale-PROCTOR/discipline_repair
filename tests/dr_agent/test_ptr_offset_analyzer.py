@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -254,6 +255,8 @@ class TestAnalyzer:
         assert argv[0] == "script.sh"
         assert argv[1].endswith("/project")
         assert argv[2].endswith("/Cargo.toml")
+        assert Path(argv[1]).is_absolute()
+        assert Path(argv[2]).is_absolute()
 
     def test_the_run_pass_runs_outside_the_project(
         self, project: Path, tool: FakeTool
@@ -358,3 +361,89 @@ class TestCli:
         )
         assert exit_code == 0
         assert tool.calls[-1][0][:2] == ("cargo", "check")
+
+    def test_cli_instrument_run_custom_command(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        exit_code = analyzer_mod.main(
+            [
+                "--rust-project",
+                str(project),
+                "--instrument-run",
+                "cargo",
+                "test",
+            ]
+        )
+        assert exit_code == 0
+        assert tool.calls[-1][0][:2] == ("cargo", "test")
+
+    def test_cli_analyzer_root_custom_path(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "custom_analyzer"
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--analyzer-root", str(root)]
+        )
+        assert exit_code == 0
+        assert tool.calls[0][1] == root
+
+    def test_cli_toolchain_override(self, project: Path, tool: FakeTool) -> None:
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--toolchain", "nightly-2024-05-01"]
+        )
+        assert exit_code == 0
+        assert tool.calls[-1][2]["RUSTUP_TOOLCHAIN"] == "nightly-2024-05-01"
+
+    def test_cli_timeout_s_passed_to_runner(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured_timeouts: list[float | None] = []
+
+        def capture_timeout(argv: Sequence[str], **kwargs: Any) -> CommandResult:
+            captured_timeouts.append(kwargs.get("timeout_s"))
+            return CommandResult(argv=tuple(argv), exit_code=0)
+
+        monkeypatch.setattr(analyzer_mod, "run_command", capture_timeout)
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--timeout-s", "45.0"]
+        )
+        assert exit_code == 0
+        assert 45.0 in captured_timeouts
+
+    def test_cli_artifacts_dir_stores_outputs(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        artifacts_dir = tmp_path / "artifacts"
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--artifacts-dir", str(artifacts_dir)]
+        )
+        assert exit_code == 0
+        assert (artifacts_dir / "001" / "run.out").exists()
+
+    def test_cli_work_dir_keeps_staged_workspace(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        work_dir = tmp_path / "work"
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--work-dir", str(work_dir)]
+        )
+        assert exit_code == 0
+        assert (work_dir / "instrument-001" / "project" / "Cargo.toml").exists()
+
+    def test_cli_relative_work_dir_substitutes_absolute_paths(
+        self,
+        project: Path,
+        tool: FakeTool,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--work-dir", "rel_work"]
+        )
+        assert exit_code == 0
+        argv = tool.calls[-1][0]
+        manifest_idx = argv.index("--manifest-path") + 1
+        manifest_path = Path(argv[manifest_idx])
+        assert manifest_path.is_absolute()
+        assert manifest_path.exists()
