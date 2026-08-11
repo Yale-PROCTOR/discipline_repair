@@ -80,7 +80,10 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=list(DEFAULT_RUN_ARGV),
         metavar="ARG",
-        help="command exercising the instrumented project; {manifest} is substituted",
+        help=(
+            "command exercising the instrumented project; "
+            "{manifest} and {project} are substituted"
+        ),
     )
     parser.add_argument(
         "--max-iterations",

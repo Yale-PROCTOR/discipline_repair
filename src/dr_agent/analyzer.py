@@ -70,10 +70,11 @@ def enclosing_function(
     The frame reporting the site's own location is the caller of the shim.
     """
     for frame in _FRAME.finditer(backtrace):
+        frame_file = normalise_path(frame["file"])
         if (
             int(frame["line"]) == line
             and int(frame["column"]) == column
-            and frame["file"].endswith(file)
+            and (frame_file == file or frame_file.endswith(f"/{file}"))
         ):
             return _function_name(frame["symbol"])
     return None
@@ -210,10 +211,14 @@ class PtrOffsetAnalyzer:
 
     def _exercise(self, staged: Path, *, cwd: Path, log: Path) -> CommandResult:
         """Run the instrumented program, which appends the log to `log`."""
-        argv = [
-            str(staged / "Cargo.toml") if part == "{manifest}" else part
-            for part in self._run_argv
-        ]
+        argv = []
+        for part in self._run_argv:
+            if part == "{manifest}":
+                argv.append(str(staged / "Cargo.toml"))
+            elif part == "{project}":
+                argv.append(str(staged))
+            else:
+                argv.append(part)
         return run_command(
             argv,
             cwd=cwd,
@@ -257,7 +262,7 @@ class PtrOffsetAnalyzer:
 
 
 class _Record(NamedTuple):
-    """One log line, with its location mapped back onto the pristine source."""
+    """One log line with its source location and occurrence metadata."""
 
     file: str
     line: int
@@ -305,10 +310,10 @@ def _function_name(symbol: str) -> str:
 
 
 def _clear_obstacles(staged: Path) -> None:
-    """Remove what would stop the instrumenter from running.
+    """Remove toolchain pin files from the staged project copy.
 
-    A `rust-toolchain` pin displaces the toolchain the instrumenter is linked
-    against.
+    `rust-toolchain` and `rust-toolchain.toml` displace the host nightly
+    toolchain against which the instrumenter is dynamically linked.
     """
     for name in _OBSTACLES:
         path = staged / name

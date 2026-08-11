@@ -242,6 +242,19 @@ class TestAnalyzer:
         assert "RUSTC_WORKSPACE_WRAPPER" in env
         assert "ANALYZER_LOG_FILE" in env
 
+    def test_project_root_placeholder_is_substituted(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        analyzer = PtrOffsetAnalyzer(
+            Path("/opt/analyzer"),
+            run_argv=("script.sh", "{project}", "{manifest}"),
+        )
+        analyzer.report(project)
+        argv = tool.calls[-1][0]
+        assert argv[0] == "script.sh"
+        assert argv[1].endswith("/project")
+        assert argv[2].endswith("/Cargo.toml")
+
     def test_the_run_pass_runs_outside_the_project(
         self, project: Path, tool: FakeTool
     ) -> None:
