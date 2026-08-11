@@ -14,7 +14,6 @@ import pytest
 
 from dr_agent import analyzer as analyzer_mod
 from dr_agent.analyzer import (
-    IMPORT_LINE,
     LOG_NAME,
     PtrOffsetAnalyzer,
     build_report,
@@ -25,7 +24,7 @@ from dr_agent.command import CommandResult
 from dr_agent.instrument import InstrumentationError
 
 BACKTRACE = (
-    "   0: <*mut u8 as runtime::RawPtrLoggerExt<u8>>::tracking_offset\n"
+    "   0: <*mut u8 as runtime::RawPtrLoggerExt<u8>>::trkoff\n"
     "             at /opt/analyzer/runtime/src/lib.rs:55:35\n"
     "   1: neg_offset_bin::lz_copy\n"
     "             at /tmp/staged/src/main.rs:26:26\n"
@@ -93,13 +92,9 @@ class TestBuildReport:
         report = build_report([record(26, 26, -9), record(26, 26, -4)])
         assert len(report.occurrences) == 1
 
-    def test_lines_are_mapped_back_onto_the_pristine_source(self) -> None:
-        """The rewriter prepends an import, so every reported line is one too high."""
-        report = build_report([record(26, 26)], shifted=["src/main.rs"])
-        assert report.occurrences[0].span.line == 25
-
-    def test_an_uninstrumented_file_keeps_its_lines(self) -> None:
-        report = build_report([record(26, 26)], shifted=["src/other.rs"])
+    def test_pristine_source_lines_are_preserved(self) -> None:
+        """The rewriter appends imports at end of file in memory."""
+        report = build_report([record(26, 26)])
         assert report.occurrences[0].span.line == 26
 
     def test_absolute_paths_are_made_relative_to_the_project(self) -> None:
@@ -134,22 +129,17 @@ class TestBuildReport:
 class FakeTool:
     """Stands in for the analyzer binary, reproducing what it does to a tree.
 
-    `cargo check` rewrites the staged sources; `cargo run` writes the log into the
-    directory it was invoked from.
+    `cargo run` (with RUSTC_WORKSPACE_WRAPPER) writes the log to ANALYZER_LOG_FILE.
     """
 
     def __init__(
         self,
         *,
         records: Sequence[Mapping[str, object]] = (),
-        check_exit: int = 0,
         run_exit: int = 0,
-        rewrite: bool = True,
     ) -> None:
         self._records = list(records)
-        self._check_exit = check_exit
         self._run_exit = run_exit
-        self._rewrite = rewrite
         self.calls: list[tuple[tuple[str, ...], Path | None, dict[str, str]]] = []
 
     def __call__(
@@ -161,32 +151,24 @@ class FakeTool:
         env: Mapping[str, str] | None = None,
     ) -> CommandResult:
         args = tuple(argv)
-        self.calls.append((args, cwd, dict(env or {})))
+        env_dict = dict(env or {})
+        self.calls.append((args, cwd, env_dict))
         phase = args[1]
-
-        if phase == "check":
-            if self._rewrite:
-                self._instrument(Path(args[-1]).parent)
-            return CommandResult(argv=args, exit_code=self._check_exit)
 
         if phase == "run":
             if self._run_exit == 0 and self._records:
-                assert cwd is not None
-                (cwd / LOG_NAME).write_text(
+                log_path_str = env_dict.get("ANALYZER_LOG_FILE")
+                if log_path_str:
+                    log_file = Path(log_path_str)
+                else:
+                    assert cwd is not None
+                    log_file = cwd / LOG_NAME
+                log_file.write_text(
                     "".join(json.dumps(r) + "\n" for r in self._records)
                 )
             return CommandResult(argv=args, exit_code=self._run_exit)
 
         return CommandResult(argv=args, exit_code=0)
-
-    @staticmethod
-    def _instrument(project: Path) -> None:
-        for source in project.rglob("*.rs"):
-            text = source.read_text()
-            if ".offset(" in text:
-                source.write_text(
-                    f"{IMPORT_LINE}\n{text.replace('.offset(', '.tracking_offset(')}"
-                )
 
     def phase(self, name: str) -> tuple[tuple[str, ...], Path | None, dict[str, str]]:
         return next(call for call in self.calls if call[0][1] == name)
@@ -210,7 +192,7 @@ def project(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def tool(monkeypatch: pytest.MonkeyPatch) -> FakeTool:
-    fake = FakeTool(records=[record(3, 35)])
+    fake = FakeTool(records=[record(2, 35)])
     monkeypatch.setattr(analyzer_mod, "run_command", fake)
     return fake
 
@@ -224,11 +206,12 @@ class TestAnalyzer:
         assert (project / "build.rs").exists()
 
     def test_obstacles_are_dropped_from_the_copy(
-        self, project: Path, tool: FakeTool
+        self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
-        PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        staged = Path(tool.phase("check")[0][-1]).parent
-        assert not (staged / "build.rs").exists()
+        work_root = tmp_path / "work"
+        PtrOffsetAnalyzer(Path("/opt/analyzer"), work_root=work_root).report(project)
+        staged = Path(tool.phase("run")[0][-1]).parent
+        assert (staged / "build.rs").exists()
         assert not (staged / "rust-toolchain").exists()
         assert not (staged / "target").exists()
 
@@ -244,36 +227,29 @@ class TestAnalyzer:
     ) -> None:
         """`run_command` replaces the environment wholesale when given one."""
         PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        env = tool.phase("check")[2]
+        env = tool.phase("run")[2]
         assert "PATH" in env
         assert env["RUSTUP_TOOLCHAIN"] == "nightly"
         assert "libruntime.rlib" in env["RUSTFLAGS"]
+        assert "RUSTC_WORKSPACE_WRAPPER" in env
+        assert "ANALYZER_LOG_FILE" in env
 
-    def test_only_the_rewrite_pass_installs_the_wrapper(
+    def test_the_exercise_pass_installs_the_wrapper_and_log_file(
         self, project: Path, tool: FakeTool
     ) -> None:
         PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        assert "RUSTC_WORKSPACE_WRAPPER" in tool.phase("check")[2]
-        assert "RUSTC_WORKSPACE_WRAPPER" not in tool.phase("run")[2]
+        env = tool.phase("run")[2]
+        assert "RUSTC_WORKSPACE_WRAPPER" in env
+        assert "ANALYZER_LOG_FILE" in env
 
-    def test_both_phases_run_outside_the_project(
+    def test_the_run_pass_runs_outside_the_project(
         self, project: Path, tool: FakeTool
     ) -> None:
-        """The log lands in the cwd, and is appended to rather than replaced."""
+        """The run pass executes in the designated run directory."""
         PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        for phase in ("check", "run"):
-            cwd = tool.phase(phase)[1]
-            assert cwd is not None
-            assert not cwd.is_relative_to(project)
-
-    def test_a_failing_rewrite_pass_is_tolerated(
-        self, project: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The plugin halts before codegen, which cargo reports as a failure."""
-        fake = FakeTool(records=[record(3, 35)], check_exit=101)
-        monkeypatch.setattr(analyzer_mod, "run_command", fake)
-        report = PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        assert len(report.occurrences) == 1
+        cwd = tool.phase("run")[1]
+        assert cwd is not None
+        assert not cwd.is_relative_to(project)
 
     def test_a_failing_program_is_an_error(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
@@ -314,15 +290,12 @@ class TestAnalyzer:
         kept = tmp_path / "instrument"
         PtrOffsetAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
         assert (kept / "001" / LOG_NAME).read_text().count("\n") == 1
-        assert (kept / "001" / "rewritten.txt").read_text() == "src/main.rs"
 
     def test_a_failed_run_still_leaves_its_output(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The failing pass is the one worth reading, so it must be written first."""
-        monkeypatch.setattr(
-            analyzer_mod, "run_command", FakeTool(run_exit=101, rewrite=False)
-        )
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(run_exit=101))
         kept = tmp_path / "instrument"
         with pytest.raises(InstrumentationError):
             PtrOffsetAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)

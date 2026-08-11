@@ -1,9 +1,4 @@
-"""The `ptr_offset_analyzer` adapter.
-
-The tool works in two phases: a wrapped `cargo check` rewrites every raw-pointer
-`.offset()` call in place, then the program is run and the shim appends a JSON line
-per negative offset.
-"""
+"""The `ptr_offset_analyzer` adapter."""
 
 from __future__ import annotations
 
@@ -32,13 +27,11 @@ from dr_agent.models import (
 logger = logging.getLogger(__name__)
 
 LOG_NAME = "PTR_ANALYSIS.jsonl"
-IMPORT_LINE = "use runtime_logger::RawPtrLoggerExt as _;"
-"""Prepended by the rewriter to every file it instruments."""
 
 DEFAULT_RUN_ARGV = ("cargo", "run", "--manifest-path", "{manifest}")
 DEFAULT_TOOLCHAIN = "nightly"
 
-_OBSTACLES = ("build.rs", "rust-toolchain", "rust-toolchain.toml")
+_OBSTACLES = ("rust-toolchain", "rust-toolchain.toml")
 
 _FRAME = re.compile(
     r"^\s*\d+:\s+(?P<symbol>\S.*?)\n\s+at (?P<file>.+):(?P<line>\d+):(?P<column>\d+)$",
@@ -90,20 +83,16 @@ def build_report(
     records: Sequence[Mapping[str, Any]],
     *,
     root: Path | None = None,
-    shifted: Sequence[str] = (),
 ) -> InstrumentationReport:
     """Aggregate raw log records into one occurrence per site.
 
     The tool logs a line per dynamic hit, in no particular order, so hits are
-    counted and sites are sorted positionally.  `shifted` names the files the
-    rewriter prepended its import to, whose reported lines are one too high.
+    counted and sites are sorted positionally.
     """
-    shift = frozenset(normalise_path(name) for name in shifted)
-
     first: dict[tuple[str, int, int], _Record] = {}
     hits: Counter[tuple[str, int, int]] = Counter()
     for raw in records:
-        record = _read(raw, root=root, shift=shift)
+        record = _read(raw, root=root)
         if record is None:
             continue
         site = (record.file, record.line, record.column)
@@ -133,8 +122,8 @@ def build_report(
 class PtrOffsetAnalyzer:
     """Drives the analyzer over a throwaway copy of the project.
 
-    The tool rewrites the sources it instruments, so it is never pointed at the
-    workspace the agent edits.
+    The tool rewrites sources in memory using VirtualFileLoader, so it is never
+    pointed at the workspace the agent edits.
     """
 
     name = "ptr-offset"
@@ -167,13 +156,10 @@ class PtrOffsetAnalyzer:
             project_ops.stage_copy(project, staged)
             _clear_obstacles(staged)
 
-            rewrite = self._instrument(staged, cwd=run)
-            shifted = _rewritten_files(staged)
-            logger.debug("instrumented %d file(s)", len(shifted))
-            exercise = self._exercise(staged, cwd=run)
-
             log = run / LOG_NAME
-            self._keep(rewrite, exercise, shifted=shifted, log=log)
+            exercise = self._exercise(staged, cwd=run, log=log)
+
+            self._keep(exercise, log=log)
 
             if not exercise.ok:
                 raise InstrumentationError(
@@ -184,18 +170,14 @@ class PtrOffsetAnalyzer:
                 logger.info("no negative offsets logged for %s", project)
                 return InstrumentationReport()
 
-            report = build_report(
-                parse_log(log.read_text()), root=staged, shifted=shifted
-            )
+            report = build_report(parse_log(log.read_text()), root=staged)
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
 
     def _keep(
         self,
-        rewrite: CommandResult,
         exercise: CommandResult,
         *,
-        shifted: Sequence[str],
         log: Path,
     ) -> None:
         """Copy out what explains this pass; the staged tree does not survive it."""
@@ -203,9 +185,7 @@ class PtrOffsetAnalyzer:
             return
         into = self._artifacts / f"{self._calls:03d}"
         into.mkdir(parents=True, exist_ok=True)
-        (into / "rewrite.out").write_text(rewrite.output, encoding="utf-8")
         (into / "run.out").write_text(exercise.output, encoding="utf-8")
-        (into / "rewritten.txt").write_text("\n".join(shifted), encoding="utf-8")
         if log.exists():
             shutil.copyfile(log, into / LOG_NAME)
 
@@ -228,29 +208,20 @@ class PtrOffsetAnalyzer:
                 )
         self._built = True
 
-    def _instrument(self, staged: Path, *, cwd: Path) -> CommandResult:
-        """Rewrite the staged sources in place.
-
-        A non-zero exit is not conclusive: the plugin halts compilation before
-        codegen, which cargo reports as a failure whenever something downstream
-        needed the output.  The rewrite itself has already happened by then.
-        """
-        return run_command(
-            ["cargo", "check", "--manifest-path", str(staged / "Cargo.toml")],
-            cwd=cwd,
-            timeout_s=self._timeout_s,
-            env=self._env(wrapper=True),
-        )
-
-    def _exercise(self, staged: Path, *, cwd: Path) -> CommandResult:
-        """Run the instrumented program, which appends the log to `cwd`."""
+    def _exercise(self, staged: Path, *, cwd: Path, log: Path) -> CommandResult:
+        """Run the instrumented program, which appends the log to `log`."""
         argv = [
             str(staged / "Cargo.toml") if part == "{manifest}" else part
             for part in self._run_argv
         ]
-        return run_command(argv, cwd=cwd, timeout_s=self._timeout_s, env=self._env())
+        return run_command(
+            argv,
+            cwd=cwd,
+            timeout_s=self._timeout_s,
+            env=self._env(wrapper=True, log=log),
+        )
 
-    def _env(self, *, wrapper: bool = False) -> dict[str, str]:
+    def _env(self, *, wrapper: bool = False, log: Path | None = None) -> dict[str, str]:
         """`run_command` replaces the environment, so inherit it explicitly.
 
         `RUSTUP_TOOLCHAIN` overrides any pin the project carries: the instrumenter
@@ -267,6 +238,8 @@ class PtrOffsetAnalyzer:
             env["RUSTC_WORKSPACE_WRAPPER"] = str(
                 self._root / "instrumenter" / "target" / "release" / "instrumenter"
             )
+        if log is not None:
+            env["ANALYZER_LOG_FILE"] = str(log)
         return env
 
     @contextmanager
@@ -293,9 +266,7 @@ class _Record(NamedTuple):
     function: str | None
 
 
-def _read(
-    raw: Mapping[str, Any], *, root: Path | None, shift: frozenset[str]
-) -> _Record | None:
+def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
     try:
         file = normalise_path(_relative(str(raw["file"]), root))
         reported = int(raw["line"])
@@ -307,7 +278,7 @@ def _read(
 
     return _Record(
         file=file,
-        line=reported - 1 if file in shift else reported,
+        line=reported,
         column=column,
         value=value,
         function=enclosing_function(
@@ -336,9 +307,7 @@ def _function_name(symbol: str) -> str:
 def _clear_obstacles(staged: Path) -> None:
     """Remove what would stop the instrumenter from running.
 
-    A `build.rs` is itself compiled through the wrapper, which halts before
-    codegen, so the build-script binary is never produced and cargo aborts.  A
-    `rust-toolchain` pin displaces the toolchain the instrumenter is linked
+    A `rust-toolchain` pin displaces the toolchain the instrumenter is linked
     against.
     """
     for name in _OBSTACLES:
@@ -346,23 +315,3 @@ def _clear_obstacles(staged: Path) -> None:
         if path.exists():
             path.unlink()
             logger.debug("removed %s from the staged copy", name)
-
-
-def _rewritten_files(staged: Path) -> tuple[str, ...]:
-    """Find the instrumented files by the import prepended to each.
-
-    Every line below that import has moved down by one.
-    """
-    build_output = staged / "target"
-    rewritten: list[str] = []
-    for path in sorted(staged.rglob("*.rs")):
-        if path.is_relative_to(build_output):
-            continue
-        try:
-            with path.open() as handle:
-                first = handle.readline()
-        except OSError:
-            continue
-        if first.strip() == IMPORT_LINE:
-            rewritten.append(normalise_path(path.relative_to(staged)))
-    return tuple(rewritten)
