@@ -311,13 +311,6 @@ class TestAnalyzer:
             PtrOffsetAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
         assert (kept / "001" / "run.out").exists()
 
-    def test_a_kept_workspace_survives_the_run(
-        self, project: Path, tool: FakeTool, tmp_path: Path
-    ) -> None:
-        work_root = tmp_path / "work"
-        PtrOffsetAnalyzer(Path("/opt/analyzer"), work_root=work_root).report(project)
-        assert (work_root / "instrument-001" / LOG_NAME).exists()
-
 
 class TestCli:
     def test_cli_outputs_json_to_stdout(
@@ -414,27 +407,15 @@ class TestCli:
         assert exit_code == 0
         assert (artifacts_dir / "001" / "run.out").exists()
 
-    def test_cli_work_dir_keeps_staged_workspace(
-        self, project: Path, tool: FakeTool, tmp_path: Path
-    ) -> None:
-        work_dir = tmp_path / "work"
-        exit_code = analyzer_mod.main(
-            ["--rust-project", str(project), "--work-dir", str(work_dir)]
-        )
-        assert exit_code == 0
-        assert (work_dir / "instrument-001" / LOG_NAME).exists()
-
-    def test_cli_relative_work_dir_substitutes_absolute_paths(
+    def test_cli_relative_project_path_substitutes_absolute_paths(
         self,
         project: Path,
         tool: FakeTool,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.chdir(tmp_path)
-        exit_code = analyzer_mod.main(
-            ["--rust-project", str(project), "--work-dir", "rel_work"]
-        )
+        monkeypatch.chdir(project.parent)
+        exit_code = analyzer_mod.main(["--rust-project", project.name])
         assert exit_code == 0
         argv = tool.calls[-1][0]
         manifest_idx = argv.index("--manifest-path") + 1

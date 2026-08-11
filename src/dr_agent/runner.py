@@ -83,9 +83,6 @@ def instrumentation_for(config: RunConfig, artifacts: RunArtifacts) -> Instrumen
         run_argv=config.instrument_run or DEFAULT_RUN_ARGV,
         timeout_s=config.instrument_timeout_s,
         artifacts=artifacts.path("instrument"),
-        work_root=(
-            artifacts.path("workspaces") if config.keep_instrument_workspaces else None
-        ),
     )
 
 

@@ -11,8 +11,7 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -80,6 +79,37 @@ def enclosing_function(
     return None
 
 
+class _Record(NamedTuple):
+    """One log line with its source location and occurrence metadata."""
+
+    file: str
+    line: int
+    column: int
+    value: int
+    function: str | None
+
+
+def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
+    try:
+        file = normalise_path(_relative(str(raw["file"]), root))
+        reported = int(raw["line"])
+        column = int(raw["col"] if "col" in raw else raw["column"])
+        value = int(raw["value"])
+    except (KeyError, TypeError, ValueError):
+        logger.warning("skipping log record without a usable site: %r", raw)
+        return None
+
+    return _Record(
+        file=file,
+        line=reported,
+        column=column,
+        value=value,
+        function=enclosing_function(
+            str(raw.get("bt", "")), file=file, line=reported, column=column
+        ),
+    )
+
+
 def build_report(
     records: Sequence[Mapping[str, Any]],
     *,
@@ -137,14 +167,12 @@ class PtrOffsetAnalyzer:
         run_argv: Sequence[str] = DEFAULT_RUN_ARGV,
         toolchain: str = DEFAULT_TOOLCHAIN,
         timeout_s: float = 900.0,
-        work_root: Path | None = None,
         artifacts: Path | None = None,
     ) -> None:
         self._root = root if root is not None else default_root()
         self._run_argv = tuple(run_argv)
         self._toolchain = toolchain
         self._timeout_s = timeout_s
-        self._work_root = work_root
         self._artifacts = artifacts
         self._built = False
         self._calls = 0
@@ -153,11 +181,12 @@ class PtrOffsetAnalyzer:
         self, project: Path, *, compile_only: bool = False
     ) -> InstrumentationReport:
         self._build_tool()
+        self._calls += 1
         project_abs = project.resolve()
         target_dir = project_abs / "target" / "instrumented"
 
-        with self._workdir() as work:
-            log = work / LOG_NAME
+        with tempfile.TemporaryDirectory(prefix="dr-instrument-") as temp_dir:
+            log = Path(temp_dir) / LOG_NAME
             run_argv = (
                 ("cargo", "build", "--manifest-path", "{manifest}")
                 if compile_only
@@ -165,7 +194,6 @@ class PtrOffsetAnalyzer:
             )
             exercise = self._exercise(
                 project_abs,
-                cwd=project_abs,
                 log=log,
                 target_dir=target_dir,
                 override_argv=run_argv,
@@ -189,13 +217,8 @@ class PtrOffsetAnalyzer:
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
 
-    def _keep(
-        self,
-        exercise: CommandResult,
-        *,
-        log: Path,
-    ) -> None:
-        """Copy out what explains this pass; the staged tree does not survive it."""
+    def _keep(self, exercise: CommandResult, *, log: Path) -> None:
+        """Copy out execution outputs and raw log records to artifacts directory."""
         if self._artifacts is None:
             return
         into = self._artifacts / f"{self._calls:03d}"
@@ -227,25 +250,23 @@ class PtrOffsetAnalyzer:
         self,
         project: Path,
         *,
-        cwd: Path,
         log: Path,
         target_dir: Path,
         override_argv: Sequence[str] | None = None,
     ) -> CommandResult:
         """Run the instrumented program or check pass, appending to `log`."""
-        project_abs = project.resolve()
         run_argv = override_argv if override_argv is not None else self._run_argv
-        argv = []
-        for part in run_argv:
-            if part == "{manifest}":
-                argv.append(str(project_abs / "Cargo.toml"))
-            elif part == "{project}":
-                argv.append(str(project_abs))
-            else:
-                argv.append(part)
+        argv = [
+            str(project / "Cargo.toml")
+            if part == "{manifest}"
+            else str(project)
+            if part == "{project}"
+            else part
+            for part in run_argv
+        ]
         return run_command(
             argv,
-            cwd=cwd,
+            cwd=project,
             timeout_s=self._timeout_s,
             env=self._env(wrapper=True, log=log, target_dir=target_dir),
         )
@@ -257,10 +278,9 @@ class PtrOffsetAnalyzer:
         log: Path | None = None,
         target_dir: Path | None = None,
     ) -> dict[str, str]:
-        """`run_command` replaces the environment, so inherit it explicitly.
+        """Inherit environment variables and inject instrumenter/runtime settings.
 
-        `RUSTUP_TOOLCHAIN` overrides any pin the project carries: the instrumenter
-        is dynamically linked against its own toolchain's `librustc_driver`.
+        `RUSTUP_TOOLCHAIN` overrides any pin the project carries.
         `CARGO_TARGET_DIR` isolates instrumented build artifacts under
         `project/target/instrumented`.
         """
@@ -280,50 +300,6 @@ class PtrOffsetAnalyzer:
         if log is not None:
             env["ANALYZER_LOG_FILE"] = str(log)
         return env
-
-    @contextmanager
-    def _workdir(self) -> Iterator[Path]:
-        """A directory for one run, discarded unless `work_root` was configured."""
-        self._calls += 1
-        if self._work_root is None:
-            with tempfile.TemporaryDirectory(prefix="dr-instrument-") as name:
-                yield Path(name)
-            return
-        work = self._work_root / f"instrument-{self._calls:03d}"
-        work.mkdir(parents=True)
-        logger.info("keeping instrumentation workspace %s", work)
-        yield work
-
-
-class _Record(NamedTuple):
-    """One log line with its source location and occurrence metadata."""
-
-    file: str
-    line: int
-    column: int
-    value: int
-    function: str | None
-
-
-def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
-    try:
-        file = normalise_path(_relative(str(raw["file"]), root))
-        reported = int(raw["line"])
-        column = int(raw["col"] if "col" in raw else raw["column"])
-        value = int(raw["value"])
-    except (KeyError, TypeError, ValueError):
-        logger.warning("skipping log record without a usable site: %r", raw)
-        return None
-
-    return _Record(
-        file=file,
-        line=reported,
-        column=column,
-        value=value,
-        function=enclosing_function(
-            str(raw.get("bt", "")), file=file, line=reported, column=column
-        ),
-    )
 
 
 def _relative(value: str, root: Path | None) -> str:
@@ -402,12 +378,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="artifacts directory to save run logs and outputs",
     )
-    parser.add_argument(
-        "--work-dir",
-        type=Path,
-        default=None,
-        help="keep staged instrumentation workspaces in this directory",
-    )
     return parser
 
 
@@ -423,7 +393,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_argv=tuple(args.instrument_run),
         toolchain=args.toolchain,
         timeout_s=args.timeout_s,
-        work_root=args.work_dir,
         artifacts=args.artifacts_dir,
     )
 
