@@ -156,33 +156,28 @@ class PtrOffsetAnalyzer:
     ) -> InstrumentationReport:
         self._build_tool()
         with self._workdir() as work:
-            staged, run = work / "project", work / "run"
-            run.mkdir(parents=True)
-
+            staged = work / "project"
             project_ops.stage_copy(project, staged)
             _clear_obstacles(staged)
 
-            log = run / LOG_NAME
-            if compile_only:
-                exercise = self._compile_check(staged, cwd=run)
-                self._keep(exercise, log=log)
-                if not exercise.ok:
-                    raise InstrumentationError(
-                        "the instrumented compilation failed "
-                        f"(exit {exercise.exit_code}): {exercise.output}"
-                    )
-                logger.info("compile-only pass succeeded for %s", project)
-                return InstrumentationReport()
-
-            exercise = self._exercise(staged, cwd=run, log=log)
-
+            log = work / LOG_NAME
+            run_argv = (
+                ("cargo", "check", "--manifest-path", "{manifest}")
+                if compile_only
+                else None
+            )
+            exercise = self._exercise(staged, cwd=work, log=log, override_argv=run_argv)
             self._keep(exercise, log=log)
 
             if not exercise.ok:
+                phase_desc = "compilation" if compile_only else "program"
                 raise InstrumentationError(
-                    f"the instrumented program failed (exit {exercise.exit_code}): "
-                    f"{exercise.output}"
+                    f"the instrumented {phase_desc} failed "
+                    f"(exit {exercise.exit_code}): {exercise.output}"
                 )
+            if compile_only:
+                logger.info("compile-only pass succeeded for %s", project)
+                return InstrumentationReport()
             if not log.exists():
                 logger.info("no negative offsets logged for %s", project)
                 return InstrumentationReport()
@@ -225,29 +220,23 @@ class PtrOffsetAnalyzer:
                 )
         self._built = True
 
-    def _compile_check(self, staged: Path, *, cwd: Path) -> CommandResult:
-        """Run cargo check with the instrumenter wrapper to test compilation only."""
-        argv = [
-            "cargo",
-            "check",
-            "--manifest-path",
-            str(staged / "Cargo.toml"),
-        ]
-        return run_command(
-            argv,
-            cwd=cwd,
-            timeout_s=self._timeout_s,
-            env=self._env(wrapper=True),
-        )
-
-    def _exercise(self, staged: Path, *, cwd: Path, log: Path) -> CommandResult:
-        """Run the instrumented program, which appends the log to `log`."""
+    def _exercise(
+        self,
+        staged: Path,
+        *,
+        cwd: Path,
+        log: Path,
+        override_argv: Sequence[str] | None = None,
+    ) -> CommandResult:
+        """Run the instrumented program or check pass, appending to `log`."""
+        staged_abs = staged.resolve()
+        run_argv = override_argv if override_argv is not None else self._run_argv
         argv = []
-        for part in self._run_argv:
+        for part in run_argv:
             if part == "{manifest}":
-                argv.append(str(staged / "Cargo.toml"))
+                argv.append(str(staged_abs / "Cargo.toml"))
             elif part == "{project}":
-                argv.append(str(staged))
+                argv.append(str(staged_abs))
             else:
                 argv.append(part)
         return run_command(
@@ -423,7 +412,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point for running ptr_offset_analyzer standalone."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
