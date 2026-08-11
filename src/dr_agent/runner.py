@@ -7,14 +7,20 @@ from pathlib import Path
 from typing import Any
 
 from dr_agent import agents
-from dr_agent.analyzer import DEFAULT_RUN_ARGV, PtrOffsetAnalyzer
-from dr_agent.artifacts import ARTIFACT_DIR, LOG_NAME, RunArtifacts, redirect_streams
+from dr_agent.artifacts import (
+    ARTIFACT_DIR,
+    LOG_NAME,
+    RunArtifacts,
+    redirect_streams,
+    setup_logging,
+)
 from dr_agent.config import RunConfig
 from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
 from dr_agent.ports import Instrumentation
+from dr_agent.ptr_offset_analyzer import DEFAULT_RUN_ARGV, PtrOffsetAnalyzer
 from dr_agent.testrunner import NullTestRunner
 
 logger = logging.getLogger(__name__)
@@ -35,11 +41,7 @@ def execute(config: RunConfig, *, stage_id: str) -> StageOutput:
     artifacts = RunArtifacts(evidence_dir(config))
 
     with redirect_streams(artifacts.log):
-        logging.basicConfig(
-            level=logging.DEBUG,
-            format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-            force=True,
-        )
+        setup_logging(level=logging.DEBUG)
         try:
             output = _success(config, run(config, artifacts), stage_id=stage_id)
         except Exception as error:

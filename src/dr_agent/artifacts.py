@@ -9,6 +9,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TextIO
 
 from pydantic import BaseModel
 
@@ -16,8 +17,25 @@ logger = logging.getLogger(__name__)
 
 ARTIFACT_DIR = ".dr_agent"
 LOG_NAME = "log.err"
+DEFAULT_LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9]+")
+
+
+def setup_logging(
+    level: int | str = logging.INFO,
+    stream: TextIO | None = None,
+    fmt: str = DEFAULT_LOG_FORMAT,
+    *,
+    force: bool = True,
+) -> None:
+    """Configure Python logging with a standard format and destination."""
+    logging.basicConfig(
+        level=level,
+        format=fmt,
+        stream=stream,
+        force=force,
+    )
 
 
 def iteration_slug(index: int, label: str) -> str:

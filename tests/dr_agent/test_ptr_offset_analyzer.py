@@ -12,16 +12,16 @@ from pathlib import Path
 
 import pytest
 
-from dr_agent import analyzer as analyzer_mod
-from dr_agent.analyzer import (
+from dr_agent import ptr_offset_analyzer as analyzer_mod
+from dr_agent.command import CommandResult
+from dr_agent.instrument import InstrumentationError
+from dr_agent.ptr_offset_analyzer import (
     LOG_NAME,
     PtrOffsetAnalyzer,
     build_report,
     enclosing_function,
     parse_log,
 )
-from dr_agent.command import CommandResult
-from dr_agent.instrument import InstrumentationError
 
 BACKTRACE = (
     "   0: <*mut u8 as runtime::RawPtrLoggerExt<u8>>::trkoff\n"
@@ -320,3 +320,41 @@ class TestAnalyzer:
         work_root = tmp_path / "work"
         PtrOffsetAnalyzer(Path("/opt/analyzer"), work_root=work_root).report(project)
         assert (work_root / "instrument-001" / "project" / "Cargo.toml").exists()
+
+
+class TestCli:
+    def test_cli_outputs_json_to_stdout(
+        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = analyzer_mod.main(["--rust-project", str(project)])
+        assert exit_code == 0
+        captured = capsys.readouterr()
+        assert "occurrences" in captured.out
+
+    def test_cli_outputs_json_to_file(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        out_file = tmp_path / "report.json"
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "-o", str(out_file)]
+        )
+        assert exit_code == 0
+        assert out_file.exists()
+        assert "occurrences" in out_file.read_text()
+
+    def test_cli_error_returns_non_zero(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def failing(argv: Sequence[str], **_: object) -> CommandResult:
+            return CommandResult(argv=tuple(argv), exit_code=101, stderr="failed")
+
+        monkeypatch.setattr(analyzer_mod, "run_command", failing)
+        exit_code = analyzer_mod.main(["--rust-project", str(project)])
+        assert exit_code == 1
+
+    def test_cli_compile_only_flag(self, project: Path, tool: FakeTool) -> None:
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--compile-only"]
+        )
+        assert exit_code == 0
+        assert tool.calls[-1][0][:2] == ("cargo", "check")

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
@@ -15,6 +17,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from dr_agent import project as project_ops
+from dr_agent.artifacts import setup_logging
 from dr_agent.command import CommandResult, run_command
 from dr_agent.instrument import InstrumentationError
 from dr_agent.models import (
@@ -148,7 +151,9 @@ class PtrOffsetAnalyzer:
         self._built = False
         self._calls = 0
 
-    def report(self, project: Path) -> InstrumentationReport:
+    def report(
+        self, project: Path, *, compile_only: bool = False
+    ) -> InstrumentationReport:
         self._build_tool()
         with self._workdir() as work:
             staged, run = work / "project", work / "run"
@@ -158,6 +163,17 @@ class PtrOffsetAnalyzer:
             _clear_obstacles(staged)
 
             log = run / LOG_NAME
+            if compile_only:
+                exercise = self._compile_check(staged, cwd=run)
+                self._keep(exercise, log=log)
+                if not exercise.ok:
+                    raise InstrumentationError(
+                        "the instrumented compilation failed "
+                        f"(exit {exercise.exit_code}): {exercise.output}"
+                    )
+                logger.info("compile-only pass succeeded for %s", project)
+                return InstrumentationReport()
+
             exercise = self._exercise(staged, cwd=run, log=log)
 
             self._keep(exercise, log=log)
@@ -208,6 +224,21 @@ class PtrOffsetAnalyzer:
                     f"(exit {result.exit_code}): {result.output}"
                 )
         self._built = True
+
+    def _compile_check(self, staged: Path, *, cwd: Path) -> CommandResult:
+        """Run cargo check with the instrumenter wrapper to test compilation only."""
+        argv = [
+            "cargo",
+            "check",
+            "--manifest-path",
+            str(staged / "Cargo.toml"),
+        ]
+        return run_command(
+            argv,
+            cwd=cwd,
+            timeout_s=self._timeout_s,
+            env=self._env(wrapper=True),
+        )
 
     def _exercise(self, staged: Path, *, cwd: Path, log: Path) -> CommandResult:
         """Run the instrumented program, which appends the log to `log`."""
@@ -313,10 +344,117 @@ def _clear_obstacles(staged: Path) -> None:
     """Remove toolchain pin files from the staged project copy.
 
     `rust-toolchain` and `rust-toolchain.toml` displace the host nightly
-    toolchain against which the instrumenter is dynamically linked.
+    toolchain against which the instrumenter is dynamically linked.  `build.rs`
+    is retained as the compiler callback allows compilation to continue.
     """
     for name in _OBSTACLES:
         path = staged / name
         if path.exists():
             path.unlink()
             logger.debug("removed %s from the staged copy", name)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI parser for standalone ptr_offset_analyzer execution."""
+    parser = argparse.ArgumentParser(
+        description="Run ptr_offset_analyzer dynamic instrumentation on a Rust project."
+    )
+    parser.add_argument(
+        "--rust-project",
+        type=Path,
+        required=True,
+        help="input Rust project directory",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="output JSON file for InstrumentationReport (default: stdout)",
+    )
+    parser.add_argument(
+        "--compile-only",
+        action="store_true",
+        help=(
+            "only run compilation/static instrumentation check (cargo check), "
+            "skipping dynamic execution"
+        ),
+    )
+    parser.add_argument(
+        "--instrument-run",
+        nargs="+",
+        default=list(DEFAULT_RUN_ARGV),
+        metavar="ARG",
+        help=(
+            "command exercising the instrumented project; "
+            "{manifest} and {project} are substituted"
+        ),
+    )
+    parser.add_argument(
+        "--analyzer-root",
+        type=Path,
+        default=None,
+        help="ptr_offset_analyzer checkout (default: vendored copy)",
+    )
+    parser.add_argument(
+        "--toolchain",
+        default=DEFAULT_TOOLCHAIN,
+        help="rustup toolchain override (default: nightly)",
+    )
+    parser.add_argument(
+        "--timeout-s",
+        type=float,
+        default=900.0,
+        help="timeout in seconds for analyzer run",
+    )
+    parser.add_argument(
+        "--artifacts-dir",
+        type=Path,
+        default=None,
+        help="artifacts directory to save run logs and outputs",
+    )
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=None,
+        help="keep staged instrumentation workspaces in this directory",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for running ptr_offset_analyzer standalone."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    setup_logging(level=logging.INFO)
+
+    analyzer = PtrOffsetAnalyzer(
+        root=args.analyzer_root,
+        run_argv=tuple(args.instrument_run),
+        toolchain=args.toolchain,
+        timeout_s=args.timeout_s,
+        work_root=args.work_dir,
+        artifacts=args.artifacts_dir,
+    )
+
+    try:
+        report = analyzer.report(args.rust_project, compile_only=args.compile_only)
+    except Exception as exc:
+        logger.error("instrumentation failed: %s", exc)
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    report_json = report.model_dump_json(indent=2)
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(report_json, encoding="utf-8")
+        logger.info("wrote report to %s", args.output)
+    else:
+        print(report_json)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -7,7 +7,12 @@ import sys
 import traceback
 from pathlib import Path
 
-from dr_agent.artifacts import RunArtifacts, iteration_slug, redirect_streams
+from dr_agent.artifacts import (
+    RunArtifacts,
+    iteration_slug,
+    redirect_streams,
+    setup_logging,
+)
 from dr_agent.config import RunConfig
 
 
@@ -48,6 +53,17 @@ class TestRedirect:
                 probe.removeHandler(handler)
 
         assert "a detail worth keeping" in log.read_text()
+
+    def test_setup_logging_configures_formatter_and_level(self, tmp_path: Path) -> None:
+        log = tmp_path / "log.err"
+        probe = logging.getLogger("dr_agent.test_setup")
+        with redirect_streams(log):
+            setup_logging(level=logging.DEBUG)
+            probe.debug("setup logging probe message")
+
+        text = log.read_text()
+        assert "setup logging probe message" in text
+        assert "DEBUG" in text
 
     def test_a_traceback_is_kept(self, tmp_path: Path) -> None:
         """Tracebacks go to stderr without passing through logging."""

@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 from dr_agent import agents, runner
-from dr_agent.analyzer import DEFAULT_RUN_ARGV
 from dr_agent.config import (
     ARTIFACTS_DIRNAME,
     OUT_DIRNAME,
@@ -16,6 +15,7 @@ from dr_agent.config import (
     layout,
 )
 from dr_agent.envelope import StageOutput
+from dr_agent.ptr_offset_analyzer import DEFAULT_RUN_ARGV
 
 
 def build_parser() -> argparse.ArgumentParser:
