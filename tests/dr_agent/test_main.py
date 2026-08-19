@@ -81,6 +81,8 @@ class Run:
             str(self.run_dir),
             "--agent",
             "fake",
+            "--test-runner",
+            "null",
             *(extra or []),
         ]
         if reports:

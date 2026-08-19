@@ -19,9 +19,9 @@ from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
-from dr_agent.ports import Instrumentation
-from dr_agent.ptr_offset_analyzer import DEFAULT_RUN_ARGV, PtrOffsetAnalyzer
-from dr_agent.testrunner import NullTestRunner
+from dr_agent.ports import Instrumentation, TestRunner
+from dr_agent.ptr_offset_analyzer import PtrOffsetAnalyzer
+from dr_agent.testrunner import NullTestRunner, TestinfraRunner
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +60,23 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
         config,
         instrumentation=instrumentation_for(config, artifacts),
         agent=agents.get_agent(config.agent_binary, config.agent_model),
-        tests=NullTestRunner(),
+        tests=test_runner_for(config),
         artifacts=artifacts,
     )
 
     artifacts.write_model("report.json", result)
     _report(result)
     return result
+
+
+def test_runner_for(config: RunConfig) -> TestRunner:
+    if config.test_runner == "testinfra" or config.test_package is not None:
+        return TestinfraRunner(
+            root=config.testinfra_root,
+            test_package=config.test_package,
+            timeout_s=config.test_timeout_s,
+        )
+    return NullTestRunner()
 
 
 def evidence_dir(config: RunConfig) -> Path:
@@ -80,7 +90,8 @@ def instrumentation_for(config: RunConfig, artifacts: RunArtifacts) -> Instrumen
 
     return PtrOffsetAnalyzer(
         config.analyzer_root,
-        run_argv=config.instrument_run or DEFAULT_RUN_ARGV,
+        testinfra_root=config.testinfra_root,
+        test_package=config.test_package,
         timeout_s=config.instrument_timeout_s,
         artifacts=artifacts.path("instrument"),
     )

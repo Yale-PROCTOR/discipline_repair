@@ -24,12 +24,11 @@ from dr_agent.models import (
     Span,
     normalise_path,
 )
+from dr_agent.testrunner import default_testinfra_root
 
 logger = logging.getLogger(__name__)
 
 LOG_NAME = "PTR_ANALYSIS.jsonl"
-
-DEFAULT_RUN_ARGV = ("cargo", "run", "--manifest-path", "{manifest}")
 DEFAULT_TOOLCHAIN = "nightly"
 
 _FRAME = re.compile(
@@ -164,13 +163,15 @@ class PtrOffsetAnalyzer:
         self,
         root: Path | None = None,
         *,
-        run_argv: Sequence[str] = DEFAULT_RUN_ARGV,
+        testinfra_root: Path | None = None,
+        test_package: Path | None = None,
         toolchain: str = DEFAULT_TOOLCHAIN,
         timeout_s: float = 900.0,
         artifacts: Path | None = None,
     ) -> None:
         self._root = root if root is not None else default_root()
-        self._run_argv = tuple(run_argv)
+        self._testinfra_root = (testinfra_root or default_testinfra_root()).resolve()
+        self._test_package = test_package.resolve() if test_package else None
         self._toolchain = toolchain
         self._timeout_s = timeout_s
         self._artifacts = artifacts
@@ -187,28 +188,37 @@ class PtrOffsetAnalyzer:
 
         with tempfile.TemporaryDirectory(prefix="dr-instrument-") as temp_dir:
             log = Path(temp_dir) / LOG_NAME
-            run_argv = (
-                ("cargo", "build", "--manifest-path", "{manifest}")
-                if compile_only
-                else None
-            )
-            exercise = self._exercise(
+
+            # Phase A: Compile and instrument the crate
+            compile_res = self._compile(project_abs, target_dir=target_dir)
+            if not compile_res.ok:
+                self._keep(compile_res, log=log)
+                raise InstrumentationError(
+                    f"the instrumented compilation failed "
+                    f"(exit {compile_res.exit_code}): {compile_res.output}"
+                )
+
+            if compile_only:
+                self._keep(compile_res, log=log)
+                logger.info("compile-only pass succeeded for %s", project)
+                return InstrumentationReport()
+
+            # Phase B: Dynamic test driving via testinfra
+            exercise = self._drive_testinfra(
                 project_abs,
                 log=log,
-                target_dir=target_dir,
-                override_argv=run_argv,
             )
+            if not log.exists() and (project_abs / LOG_NAME).exists():
+                shutil.move(project_abs / LOG_NAME, log)
+
             self._keep(exercise, log=log)
 
             if not exercise.ok:
-                phase_desc = "compilation" if compile_only else "program"
                 raise InstrumentationError(
-                    f"the instrumented {phase_desc} failed "
+                    f"the instrumented test execution failed "
                     f"(exit {exercise.exit_code}): {exercise.output}"
                 )
-            if compile_only:
-                logger.info("compile-only pass succeeded for %s", project)
-                return InstrumentationReport()
+
             if not log.exists():
                 logger.info("no negative offsets logged for %s", project)
                 return InstrumentationReport()
@@ -216,6 +226,59 @@ class PtrOffsetAnalyzer:
             report = build_report(parse_log(log.read_text()), root=project_abs)
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
+
+    def _compile(self, project: Path, *, target_dir: Path) -> CommandResult:
+        """Phase A: compile target under RUSTC_WORKSPACE_WRAPPER."""
+        argv = ["cargo", "build", "--manifest-path", str(project / "Cargo.toml")]
+        return run_command(
+            argv,
+            cwd=project,
+            timeout_s=self._timeout_s,
+            env=self._env(wrapper=True, target_dir=target_dir),
+        )
+
+    def _drive_testinfra(
+        self,
+        project: Path,
+        *,
+        log: Path,
+    ) -> CommandResult:
+        """Phase B: dynamically drive tests using testinfra."""
+        cmd = [
+            "uv",
+            "run",
+            "--directory",
+            str(self._testinfra_root),
+            "testinfra",
+            "run",
+            "--project-dir",
+            str(project.resolve()),
+        ]
+        if self._test_package is not None:
+            cmd.extend(["--vectors", str(self._test_package.resolve())])
+
+        return run_command(
+            cmd,
+            cwd=project,
+            timeout_s=self._timeout_s,
+            env=self._testinfra_env(log=log),
+        )
+
+    def _testinfra_env(self, *, log: Path) -> dict[str, str]:
+        """Environment passed to testinfra with wrapper, logger and runtime settings."""
+        runtime = self._root / "runtime" / "target" / "release"
+        env = dict(os.environ)
+        env["ANALYZER_LOG_FILE"] = str(log.resolve())
+        env["RUSTUP_TOOLCHAIN"] = self._toolchain
+        env["RUSTC_WORKSPACE_WRAPPER"] = str(
+            self._root / "instrumenter" / "target" / "release" / "instrumenter"
+        )
+        env["RUSTFLAGS"] = (
+            f"-L {runtime / 'deps'} "
+            f"--extern runtime_logger={runtime / 'libruntime.rlib'} "
+            f"-C instrument-coverage"
+        )
+        return env
 
     def _keep(self, exercise: CommandResult, *, log: Path) -> None:
         """Copy out execution outputs and raw log records to artifacts directory."""
@@ -245,31 +308,6 @@ class PtrOffsetAnalyzer:
                     f"(exit {result.exit_code}): {result.output}"
                 )
         self._built = True
-
-    def _exercise(
-        self,
-        project: Path,
-        *,
-        log: Path,
-        target_dir: Path,
-        override_argv: Sequence[str] | None = None,
-    ) -> CommandResult:
-        """Run the instrumented program or check pass, appending to `log`."""
-        run_argv = override_argv if override_argv is not None else self._run_argv
-        argv = [
-            str(project / "Cargo.toml")
-            if part == "{manifest}"
-            else str(project)
-            if part == "{project}"
-            else part
-            for part in run_argv
-        ]
-        return run_command(
-            argv,
-            cwd=project,
-            timeout_s=self._timeout_s,
-            env=self._env(wrapper=True, log=log, target_dir=target_dir),
-        )
 
     def _env(
         self,
@@ -347,20 +385,22 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--instrument-run",
-        nargs="+",
-        default=list(DEFAULT_RUN_ARGV),
-        metavar="ARG",
-        help=(
-            "command exercising the instrumented project; "
-            "{manifest} and {project} are substituted"
-        ),
-    )
-    parser.add_argument(
         "--analyzer-root",
         type=Path,
         default=None,
         help="ptr_offset_analyzer checkout (default: vendored copy)",
+    )
+    parser.add_argument(
+        "--testinfra-root",
+        type=Path,
+        default=None,
+        help="test_infrastructure checkout (default: vendored copy)",
+    )
+    parser.add_argument(
+        "--test-package",
+        type=Path,
+        default=None,
+        help="optional test vectors package path for testinfra",
     )
     parser.add_argument(
         "--toolchain",
@@ -391,7 +431,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     analyzer = PtrOffsetAnalyzer(
         root=args.analyzer_root,
-        run_argv=tuple(args.instrument_run),
+        testinfra_root=args.testinfra_root,
+        test_package=args.test_package,
         toolchain=args.toolchain,
         timeout_s=args.timeout_s,
         artifacts=args.artifacts_dir,

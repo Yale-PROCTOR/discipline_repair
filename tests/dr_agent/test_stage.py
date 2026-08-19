@@ -77,9 +77,12 @@ class Envelope:
                 "rule_set": None,
                 "artifacts_dir": str(self.artifacts),
             },
-            "config": {"agent": "fake"},
             "framework": {"workdir": str(self.workdir)},
         }
+        config_payload = {"agent": "fake", "test_runner": "null"}
+        if "config" in overrides:
+            config_payload.update(overrides.pop("config"))
+        payload["config"] = config_payload
         payload.update(overrides)
         self.input.write_text(json.dumps(payload))
         return self

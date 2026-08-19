@@ -89,11 +89,11 @@ class RunConfig(BaseModel):
     analyzer_root: Path | None = None
     """`ptr_offset_analyzer` checkout.  The vendored copy when unset."""
 
-    instrument_run: tuple[str, ...] = ()
-    """Command exercising the instrumented project.
+    test_runner: str = "testinfra"
+    """Which `TestRunner` implementation to use. 'testinfra' (default) or 'null'."""
 
-    The analyzer's own default is used when this is empty.
-    """
+    testinfra_root: Path | None = None
+    """`test_infrastructure` checkout.  The vendored copy when unset."""
 
     keep_instrument_workspaces: bool = False
 

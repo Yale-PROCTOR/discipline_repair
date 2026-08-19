@@ -15,7 +15,6 @@ from dr_agent.config import (
     layout,
 )
 from dr_agent.envelope import StageOutput
-from dr_agent.ptr_offset_analyzer import DEFAULT_RUN_ARGV
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,14 +75,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="ptr_offset_analyzer checkout (default: the vendored copy)",
     )
     parser.add_argument(
-        "--instrument-run",
-        nargs="+",
-        default=list(DEFAULT_RUN_ARGV),
-        metavar="ARG",
-        help=(
-            "command exercising the instrumented project; "
-            "{manifest} and {project} are substituted"
-        ),
+        "--test-runner",
+        choices=["null", "testinfra"],
+        default=RunConfig.model_fields["test_runner"].default,
+        help="test oracle to evaluate repair attempts",
+    )
+    parser.add_argument(
+        "--testinfra-root",
+        type=Path,
+        default=None,
+        help="test_infrastructure checkout (default: the vendored copy)",
     )
     parser.add_argument(
         "--max-iterations",
@@ -134,7 +135,8 @@ def _config(args: argparse.Namespace) -> RunConfig:
         max_iterations=args.max_iterations,
         replay=tuple(args.replay or ()),
         analyzer_root=args.analyzer_root,
-        instrument_run=tuple(args.instrument_run),
+        test_runner=args.test_runner,
+        testinfra_root=args.testinfra_root,
         keep_instrument_workspaces=args.keep_instrument_workspaces,
     )
 

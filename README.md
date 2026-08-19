@@ -63,9 +63,14 @@ Python >= 3.13, managed with `uv`. The sole runtime dependency is `pydantic`.
 uv sync
 uv run pre-commit install --hook-type pre-commit --hook-type pre-push
 
-# install ptr_offset_analyzer
+# create local resources
 mkdir -p src/resources
 cd src/resources
+
+# install test_infrastructure
+git clone git@github.com:Yale-PROCTOR/test_infrastructure
+
+# install ptr_offset_analyzer
 git clone git@github.com:Yale-PROCTOR/ptr_offset_analyzer.git
 ```
 

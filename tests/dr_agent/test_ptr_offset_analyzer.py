@@ -128,18 +128,17 @@ class TestBuildReport:
 
 
 class FakeTool:
-    """Stands in for the analyzer binary, reproducing what it does to a tree.
-
-    `cargo run` (with RUSTC_WORKSPACE_WRAPPER) writes the log to ANALYZER_LOG_FILE.
-    """
+    """Stands in for the analyzer binary, reproducing what it does to a tree."""
 
     def __init__(
         self,
         *,
         records: Sequence[Mapping[str, object]] = (),
+        build_exit: int = 0,
         run_exit: int = 0,
     ) -> None:
         self._records = list(records)
+        self._build_exit = build_exit
         self._run_exit = run_exit
         self.calls: list[tuple[tuple[str, ...], Path | None, dict[str, str]]] = []
 
@@ -151,12 +150,27 @@ class FakeTool:
         timeout_s: float | None = None,
         env: Mapping[str, str] | None = None,
     ) -> CommandResult:
+        del timeout_s
         args = tuple(argv)
         env_dict = dict(env or {})
         self.calls.append((args, cwd, env_dict))
-        phase = args[1]
 
-        if phase == "run":
+        # Phase A (Cargo build under RUSTC_WORKSPACE_WRAPPER)
+        if args[:2] == ("cargo", "build") and "RUSTC_WORKSPACE_WRAPPER" in env_dict:
+            if self._build_exit != 0:
+                return CommandResult(
+                    argv=args, exit_code=self._build_exit, stderr="build failed"
+                )
+            target_dir_str = env_dict.get("CARGO_TARGET_DIR")
+            if target_dir_str:
+                debug_dir = Path(target_dir_str) / "debug"
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                (debug_dir / "demo").touch()
+                (debug_dir / "libdemo.rlib").touch()
+            return CommandResult(argv=args, exit_code=0)
+
+        # Phase B (testinfra run or exercise run)
+        if "testinfra" in args or (len(args) >= 2 and args[1] == "run"):
             if self._run_exit == 0 and self._records:
                 log_path_str = env_dict.get("ANALYZER_LOG_FILE")
                 if log_path_str:
@@ -167,12 +181,25 @@ class FakeTool:
                 log_file.write_text(
                     "".join(json.dumps(r) + "\n" for r in self._records)
                 )
-            return CommandResult(argv=args, exit_code=self._run_exit)
+            return CommandResult(
+                argv=args,
+                exit_code=self._run_exit,
+                stderr="run failed" if self._run_exit != 0 else "",
+            )
 
         return CommandResult(argv=args, exit_code=0)
 
     def phase(self, name: str) -> tuple[tuple[str, ...], Path | None, dict[str, str]]:
-        return next(call for call in self.calls if call[0][1] == name)
+        if name == "build":
+            return next(
+                call for call in self.calls if "RUSTC_WORKSPACE_WRAPPER" in call[2]
+            )
+        if name == "run":
+            return next(call for call in self.calls if "ANALYZER_LOG_FILE" in call[2])
+        for call in self.calls:
+            if name in call[0]:
+                return call
+        raise KeyError(f"no phase matching {name}")
 
 
 @pytest.fixture
@@ -210,7 +237,7 @@ class TestAnalyzer:
         self, project: Path, tool: FakeTool
     ) -> None:
         PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        env = tool.phase("run")[2]
+        env = tool.phase("build")[2]
         expected_target = str(project.resolve() / "target" / "instrumented")
         assert env["CARGO_TARGET_DIR"] == expected_target
 
@@ -219,54 +246,28 @@ class TestAnalyzer:
     ) -> None:
         """`run_command` replaces the environment wholesale when given one."""
         PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        env = tool.phase("run")[2]
+        env = tool.phase("build")[2]
         assert "PATH" in env
         assert env["RUSTUP_TOOLCHAIN"] == "nightly"
         assert "libruntime.rlib" in env["RUSTFLAGS"]
         assert "RUSTC_WORKSPACE_WRAPPER" in env
-        assert "ANALYZER_LOG_FILE" in env
         assert "CARGO_TARGET_DIR" in env
 
-    def test_the_exercise_pass_installs_the_wrapper_and_log_file(
+    def test_the_exercise_pass_sets_analyzer_log_file(
         self, project: Path, tool: FakeTool
     ) -> None:
         PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
         env = tool.phase("run")[2]
-        assert "RUSTC_WORKSPACE_WRAPPER" in env
         assert "ANALYZER_LOG_FILE" in env
-
-    def test_project_root_placeholder_is_substituted(
-        self, project: Path, tool: FakeTool
-    ) -> None:
-        analyzer = PtrOffsetAnalyzer(
-            Path("/opt/analyzer"),
-            run_argv=("script.sh", "{project}", "{manifest}"),
-        )
-        analyzer.report(project)
-        argv = tool.calls[-1][0]
-        assert argv[0] == "script.sh"
-        assert argv[1] == str(project.resolve())
-        assert argv[2] == str(project.resolve() / "Cargo.toml")
-        assert Path(argv[1]).is_absolute()
-        assert Path(argv[2]).is_absolute()
-
-    def test_the_run_pass_runs_inside_the_project_with_isolated_target_dir(
-        self, project: Path, tool: FakeTool
-    ) -> None:
-        """The run pass executes in the project with an isolated target dir."""
-        PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
-        cwd = tool.phase("run")[1]
-        assert cwd == project.resolve()
-        assert tool.phase("run")[2]["CARGO_TARGET_DIR"] == str(
-            project.resolve() / "target" / "instrumented"
-        )
 
     def test_a_failing_program_is_an_error(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Without a run there is no evidence, and no evidence is not a clean report."""
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(run_exit=101))
-        with pytest.raises(InstrumentationError, match="instrumented program failed"):
+        with pytest.raises(
+            InstrumentationError, match="instrumented test execution failed"
+        ):
             PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
 
     def test_no_log_after_a_successful_run_is_a_clean_report(
@@ -282,7 +283,14 @@ class TestAnalyzer:
         instrumentation = PtrOffsetAnalyzer(Path("/opt/analyzer"))
         instrumentation.report(project)
         instrumentation.report(project)
-        assert sum(1 for call in tool.calls if call[0][1] == "build") == 2
+        # 2 instrumenter + 2 runtime packages = 2 initial cargo build invocations
+        tool_builds = sum(
+            1
+            for call in tool.calls
+            if call[0][:2] == ("cargo", "build")
+            and "RUSTC_WORKSPACE_WRAPPER" not in call[2]
+        )
+        assert tool_builds == 2
 
     def test_a_broken_tool_build_is_an_error(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
@@ -349,21 +357,6 @@ class TestCli:
         assert exit_code == 0
         assert tool.calls[-1][0][:2] == ("cargo", "build")
 
-    def test_cli_instrument_run_custom_command(
-        self, project: Path, tool: FakeTool
-    ) -> None:
-        exit_code = analyzer_mod.main(
-            [
-                "--rust-project",
-                str(project),
-                "--instrument-run",
-                "cargo",
-                "test",
-            ]
-        )
-        assert exit_code == 0
-        assert tool.calls[-1][0][:2] == ("cargo", "test")
-
     def test_cli_analyzer_root_custom_path(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
@@ -388,6 +381,12 @@ class TestCli:
 
         def capture_timeout(argv: Sequence[str], **kwargs: Any) -> CommandResult:
             captured_timeouts.append(kwargs.get("timeout_s"))
+            env = kwargs.get("env") or {}
+            target_dir_str = env.get("CARGO_TARGET_DIR")
+            if target_dir_str:
+                debug_dir = Path(target_dir_str) / "debug"
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                (debug_dir / "demo").touch()
             return CommandResult(argv=tuple(argv), exit_code=0)
 
         monkeypatch.setattr(analyzer_mod, "run_command", capture_timeout)
@@ -406,19 +405,3 @@ class TestCli:
         )
         assert exit_code == 0
         assert (artifacts_dir / "001" / "run.out").exists()
-
-    def test_cli_relative_project_path_substitutes_absolute_paths(
-        self,
-        project: Path,
-        tool: FakeTool,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.chdir(project.parent)
-        exit_code = analyzer_mod.main(["--rust-project", project.name])
-        assert exit_code == 0
-        argv = tool.calls[-1][0]
-        manifest_idx = argv.index("--manifest-path") + 1
-        manifest_path = Path(argv[manifest_idx])
-        assert manifest_path.is_absolute()
-        assert manifest_path.exists()

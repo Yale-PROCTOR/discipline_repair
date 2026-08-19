@@ -25,6 +25,7 @@ _PASSED_THROUGH = (
     "build_timeout_s",
     "test_timeout_s",
     "instrument_timeout_s",
+    "test_runner",
 )
 
 
