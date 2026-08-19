@@ -289,7 +289,8 @@ class PtrOffsetAnalyzer:
         env["RUSTUP_TOOLCHAIN"] = self._toolchain
         env["RUSTFLAGS"] = (
             f"-L {runtime / 'deps'} "
-            f"--extern runtime_logger={runtime / 'libruntime.rlib'}"
+            f"--extern runtime_logger={runtime / 'libruntime.rlib'} "
+            f"-C instrument-coverage"
         )
         if wrapper:
             env["RUSTC_WORKSPACE_WRAPPER"] = str(
