@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -80,10 +81,17 @@ def test_testinfra_runner_success(
     ) -> CommandResult:
         del cwd, env
         calls.append({"argv": argv, "timeout_s": timeout_s})
+        payload = {
+            "passed": True,
+            "tests_count": 4,
+            "successes_count": 4,
+            "coverage_percent": 95.0,
+        }
+        json_output = f"[INFO] test_infrastructure: running\n{json.dumps(payload)}"
         return CommandResult(
             argv=tuple(argv),
             exit_code=0,
-            stdout="3 tests passed",
+            stdout=json_output,
             timed_out=False,
         )
 
@@ -93,7 +101,13 @@ def test_testinfra_runner_success(
     res = runner.run(project)
 
     assert res.outcome == TestOutcome.PASSED
-    assert res.detail == "3 tests passed"
+    assert res.passed is True
+    assert res.tests_count == 4
+    assert res.successes_count == 4
+    assert res.failures_count is None
+    assert res.coverage_percent == 95.0
+    assert "4/4 tests passed" in (res.detail or "")
+    assert "95.0% coverage" in (res.detail or "")
     assert len(calls) == 1
     assert calls[0]["timeout_s"] == 120.0
     assert calls[0]["argv"] == [
@@ -105,6 +119,7 @@ def test_testinfra_runner_success(
         "run",
         "--project-dir",
         str(project.resolve()),
+        "--json",
     ]
 
 
@@ -123,10 +138,21 @@ def test_testinfra_runner_failure(
         env: dict[str, str] | None = None,
     ) -> CommandResult:
         del cwd, env, timeout_s
+        payload = {
+            "passed": False,
+            "tests_count": 3,
+            "successes_count": 2,
+            "failures_count": 1,
+            "summary": "failed summary",
+            "execution_error": "",
+            "failing_testcases": [
+                {"name": "path_3_test", "message": "assertion failed: a == b"}
+            ],
+        }
         return CommandResult(
             argv=tuple(argv),
             exit_code=1,
-            stdout="1 test failed",
+            stdout=json.dumps(payload),
             timed_out=False,
         )
 
@@ -136,7 +162,51 @@ def test_testinfra_runner_failure(
     res = runner.run(project)
 
     assert res.outcome == TestOutcome.FAILED
-    assert res.detail == "1 test failed"
+    assert res.passed is False
+    assert res.tests_count == 3
+    assert res.successes_count == 2
+    assert res.failures_count == 1
+    assert res.summary == "failed summary"
+    assert res.execution_error == ""
+    assert len(res.failing_testcases) == 1
+    assert res.failing_testcases[0]["name"] == "path_3_test"
+    assert "2/3 tests passed" in (res.detail or "")
+    assert "path_3_test: assertion failed: a == b" in (res.detail or "")
+
+
+def test_testinfra_runner_compiler_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "test_infra_root"
+    root.mkdir()
+    project = tmp_path / "my_project"
+    project.mkdir()
+
+    def fake_run_command(
+        argv: list[str],
+        cwd: Path | None = None,
+        timeout_s: float = 600.0,
+        env: dict[str, str] | None = None,
+    ) -> CommandResult:
+        del cwd, env, timeout_s
+        json_output = (
+            '{"passed": false, "tests_count": 0, "successes_count": 0, '
+            '"compiler_errors": ["error[E0308]: mismatched types in lib.rs:10"]}'
+        )
+        return CommandResult(
+            argv=tuple(argv),
+            exit_code=1,
+            stdout=json_output,
+            timed_out=False,
+        )
+
+    monkeypatch.setattr("dr_agent.testrunner.run_command", fake_run_command)
+
+    runner = TestinfraRunner(root=root)
+    res = runner.run(project)
+
+    assert res.outcome == TestOutcome.FAILED
+    assert "error[E0308]" in (res.detail or "")
 
 
 def test_testinfra_runner_timeout(
@@ -193,7 +263,7 @@ def test_testinfra_runner_with_vectors_and_coverage(
         return CommandResult(
             argv=tuple(argv),
             exit_code=0,
-            stdout="ok",
+            stdout='{"passed": true}',
             timed_out=False,
         )
 
@@ -217,6 +287,7 @@ def test_testinfra_runner_with_vectors_and_coverage(
         "run",
         "--project-dir",
         str(project.resolve()),
+        "--json",
         "--vectors",
         str(vectors.resolve()),
         "--coverage",

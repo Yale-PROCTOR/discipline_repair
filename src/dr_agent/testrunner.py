@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 from dr_agent.command import run_command
 from dr_agent.models import TestOutcome, TestResult
@@ -13,10 +15,21 @@ def default_testinfra_root() -> Path:
     return Path(__file__).resolve().parent.parent / "resources" / "test_infrastructure"
 
 
+def _extract_json_payload(text: str) -> dict[str, Any] | None:
+    first_brace = text.find("{")
+    last_brace = text.rfind("}")
+    if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+        try:
+            return json.loads(text[first_brace : last_brace + 1])
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
 class NullTestRunner:
     """Stands in until a real oracle exists.  Never reports success."""
 
-    __test__ = False  # not a pytest class, despite the name
+    __test__ = False
 
     name = "null"
 
@@ -31,7 +44,7 @@ class NullTestRunner:
 class ScriptedTestRunner:
     """Returns predetermined results, for testing the loop."""
 
-    __test__ = False  # not a pytest class, despite the name
+    __test__ = False
 
     name = "scripted"
 
@@ -55,7 +68,7 @@ class ScriptedTestRunner:
 class TestinfraRunner:
     """Runs tests via the `testinfra` CLI in its own uv environment."""
 
-    __test__ = False  # not a pytest class, despite the name
+    __test__ = False
 
     name = "testinfra"
 
@@ -92,6 +105,7 @@ class TestinfraRunner:
             "run",
             "--project-dir",
             str(project.resolve()),
+            "--json",
         ]
         if self._test_package is not None:
             cmd.extend(["--vectors", str(self._test_package)])
@@ -105,6 +119,52 @@ class TestinfraRunner:
                 outcome=TestOutcome.FAILED,
                 detail=f"tests timed out after {self._timeout_s:.1f}s\n{result.output}",
             )
+
+        payload = _extract_json_payload(result.output)
+        if payload is not None:
+            passed = bool(payload.get("passed", False))
+            detail_lines: list[str] = []
+
+            if "successes_count" in payload and "tests_count" in payload:
+                passed_n = payload["successes_count"]
+                total_n = payload["tests_count"]
+                detail_lines.append(f"{passed_n}/{total_n} tests passed")
+            if payload.get("coverage_percent") is not None:
+                detail_lines.append(f"{payload['coverage_percent']:.1f}% coverage")
+            if payload.get("compiler_errors"):
+                detail_lines.extend(payload["compiler_errors"])
+            if payload.get("failing_testcases"):
+                for tc in payload["failing_testcases"]:
+                    msg = tc.get("message") or "failed"
+                    detail_lines.append(f"{tc.get('name', 'test')}: {msg}")
+
+            summary = str(payload.get("summary") or "")
+            detail = (
+                "\n".join(detail_lines)
+                if detail_lines
+                else (summary or result.output.strip())
+            )
+            raw_comp_errors = payload.get("compiler_errors") or ()
+            raw_fail_cases = payload.get("failing_testcases") or ()
+            return TestResult(
+                outcome=TestOutcome.PASSED if passed else TestOutcome.FAILED,
+                detail=detail,
+                passed=passed,
+                tests_count=payload.get("tests_count"),
+                successes_count=payload.get("successes_count"),
+                failures_count=payload.get("failures_count"),
+                errors_count=payload.get("errors_count"),
+                skipped_count=payload.get("skipped_count"),
+                summary=summary,
+                compiler_errors=tuple(str(e) for e in raw_comp_errors),
+                execution_error=str(payload.get("execution_error") or ""),
+                failing_testcases=tuple(
+                    dict(tc) for tc in raw_fail_cases if isinstance(tc, dict)
+                ),
+                coverage_percent=payload.get("coverage_percent"),
+                coverage_summary=payload.get("coverage_summary"),
+            )
+
         if result.ok:
-            return TestResult(outcome=TestOutcome.PASSED, detail=result.output)
-        return TestResult(outcome=TestOutcome.FAILED, detail=result.output)
+            return TestResult(outcome=TestOutcome.PASSED, detail=result.output.strip())
+        return TestResult(outcome=TestOutcome.FAILED, detail=result.output.strip())
