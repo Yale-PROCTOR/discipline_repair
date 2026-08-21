@@ -50,12 +50,38 @@ def render_repair_prompt(
     if previous is not None and previous.reasons:
         sections.append(_render_feedback(attempt, previous))
 
-    sections.append(
-        "Make the repair now: edit the file yourself rather than describing what "
-        "you would change, and do not ask for confirmation. Build the crate and "
-        "run whatever checks you can to convince yourself the change is correct "
-        "before you finish."
-    )
+    instructions = [
+        (
+            "Make the repair now: edit the file yourself rather than describing what "
+            "you would change, and do not ask for confirmation. Build the crate and "
+            "run whatever checks you can to convince yourself the change is correct "
+            "before you finish."
+        )
+    ]
+
+    tools_lines: list[str] = []
+    if (workspace / ".scripts" / "run_tests.sh").exists():
+        tools_lines.append(
+            ".scripts/run_tests.sh       # Run the test suite with process isolation"
+        )
+    if (workspace / ".scripts" / "check_offsets.sh").exists():
+        cmd = ".scripts/check_offsets.sh"
+        if target.function:
+            cmd += f" --function {target.function}"
+        tools_lines.append(
+            f"{cmd:<28} # Check if negative pointer offsets remain in target function"
+        )
+
+    if tools_lines:
+        instructions.append(
+            "## Verification Tools:\n"
+            "To test your changes and verify behavior at any time, run:\n"
+            "```bash\n" + "\n".join(tools_lines) + "\n```\n"
+            "Iterate on your changes until tests pass and negative offsets are "
+            "resolved before finishing."
+        )
+
+    sections.append("\n\n".join(instructions))
     return "\n\n".join(sections)
 
 

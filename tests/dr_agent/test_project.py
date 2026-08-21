@@ -31,6 +31,19 @@ class TestPrepareWorkspace:
         workspace = prepare_workspace(source, tmp_path / "out")
         assert (workspace / "src" / "lib.rs").read_text() == "fn main() {}\n"
 
+    def test_provisions_check_offsets_script(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(
+            source, tmp_path / "out", repo_root=Path("/custom/repo")
+        )
+        script = workspace / ".scripts" / "check_offsets.sh"
+        assert script.exists()
+        assert bool(script.stat().st_mode & 0o111)
+        content = script.read_text()
+        assert 'DR_AGENT_REPO="/custom/repo"' in content
+        assert "ptr-offset-analyzer" in content
+
     def test_input_is_never_modified(self, source: Path, tmp_path: Path) -> None:
         """The component contract makes the input project read-only."""
         workspace = prepare_workspace(source, tmp_path / "out")
