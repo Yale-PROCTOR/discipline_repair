@@ -24,6 +24,7 @@ from dr_agent.models import (
     Span,
     normalise_path,
 )
+from dr_agent.targets import build_targets
 from dr_agent.testrunner import default_testinfra_root
 
 logger = logging.getLogger(__name__)
@@ -358,6 +359,47 @@ def _function_name(symbol: str) -> str:
     return symbol.split("::{{closure}}")[0].rsplit("::", 1)[-1]
 
 
+def format_report(report: InstrumentationReport, *, function: str | None = None) -> str:
+    """Format an instrumentation report grouped by target function."""
+    if function is not None:
+        report = report.for_function(function)
+        if not report.occurrences:
+            return (
+                f"All negative pointer offsets in function `{function}` "
+                "resolved! (0 occurrences)"
+            )
+        total = len(report.occurrences)
+        header = (
+            f"Negative Pointer Offset Report for function `{function}`: "
+            f"{total} occurrence(s)"
+        )
+    else:
+        if not report.occurrences:
+            return "All negative pointer offsets resolved! (0 occurrences)"
+        total = len(report.occurrences)
+        targets = build_targets(report)
+        header = (
+            f"Negative Pointer Offset Report: {total} occurrence(s) "
+            f"across {len(targets)} function(s)"
+        )
+
+    targets = build_targets(report)
+    lines = [header, ""]
+    for target in targets:
+        fn = target.function or "<unknown function>"
+        count = len(target.occurrences)
+        lines.append(f"Function: {target.file}::{fn} ({count} occurrence(s)):")
+        for occ in target.occurrences:
+            span = occ.span
+            loc = (
+                f"Line {span.line}, Col {span.column}" if span.line else span.identity()
+            )
+            hits = f" | hits: {occ.extra['hits']}" if "hits" in occ.extra else ""
+            lines.append(f"  - {loc} | value: {occ.value}{hits}")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser for standalone ptr_offset_analyzer execution."""
     parser = argparse.ArgumentParser(
@@ -370,11 +412,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="input Rust project directory",
     )
     parser.add_argument(
+        "-f",
+        "--function",
+        type=str,
+        default=None,
+        help="filter report occurrences to a specific function name",
+    )
+    parser.add_argument(
         "-o",
         "--output",
         type=Path,
         default=None,
         help="output JSON file for InstrumentationReport (default: stdout)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="output raw JSON instead of formatted summary (when --output is unset)",
     )
     parser.add_argument(
         "--compile-only",
@@ -445,13 +499,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    if args.function is not None:
+        report = report.for_function(args.function)
+
     report_json = report.model_dump_json(indent=2)
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(report_json, encoding="utf-8")
         logger.info("wrote report to %s", args.output)
-    else:
+    elif args.json:
         print(report_json)
+    else:
+        print(format_report(report, function=args.function))
 
     return 0
 

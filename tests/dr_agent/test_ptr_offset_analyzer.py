@@ -21,6 +21,7 @@ from dr_agent.ptr_offset_analyzer import (
     PtrOffsetAnalyzer,
     build_report,
     enclosing_function,
+    format_report,
     parse_log,
 )
 
@@ -324,7 +325,7 @@ class TestCli:
     def test_cli_outputs_json_to_stdout(
         self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        exit_code = analyzer_mod.main(["--rust-project", str(project)])
+        exit_code = analyzer_mod.main(["--rust-project", str(project), "--json"])
         assert exit_code == 0
         captured = capsys.readouterr()
         assert "occurrences" in captured.out
@@ -405,3 +406,70 @@ class TestCli:
         )
         assert exit_code == 0
         assert (artifacts_dir / "001" / "run.out").exists()
+
+    def test_cli_json_flag_outputs_json(
+        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = analyzer_mod.main(["--rust-project", str(project), "--json"])
+        assert exit_code == 0
+        captured = capsys.readouterr().out
+        parsed = json.loads(captured)
+        assert "occurrences" in parsed
+
+    def test_cli_default_outputs_summary(
+        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = analyzer_mod.main(["--rust-project", str(project)])
+        assert exit_code == 0
+        captured = capsys.readouterr().out
+        assert "Negative Pointer Offset Report" in captured
+        assert "Function: src/main.rs::<unknown function>" in captured
+
+
+class TestFormatReport:
+    def test_format_report_clean(self) -> None:
+        report = analyzer_mod.InstrumentationReport()
+        assert (
+            format_report(report)
+            == "All negative pointer offsets resolved! (0 occurrences)"
+        )
+
+    def test_format_report_grouped_by_function(self) -> None:
+        bt2 = BACKTRACE.replace("26:26", "30:10")
+        records = [
+            record(26, 26, value=-9),
+            record(30, 10, value=-1, bt=bt2),
+        ]
+        report = build_report(records, root=Path("/tmp/staged"))
+        formatted = format_report(report)
+        assert (
+            "Negative Pointer Offset Report: 2 occurrence(s) across 1 function(s)"
+            in formatted
+        )
+        assert "Function: src/main.rs::lz_copy (2 occurrence(s)):" in formatted
+        assert "Line 26, Col 26 | value: -9 | hits: 1" in formatted
+        assert "Line 30, Col 10 | value: -1 | hits: 1" in formatted
+
+    def test_format_report_filtered_function_with_occurrences(self) -> None:
+        records = [
+            record(26, 26, value=-9),
+            record(50, 25, value=-5),
+        ]
+        report = build_report(records, root=Path("/tmp/staged"))
+        formatted = format_report(report, function="lz_copy")
+        assert (
+            "Negative Pointer Offset Report for function `lz_copy`: 1 occurrence(s)"
+            in formatted
+        )
+        assert "Function: src/main.rs::lz_copy (1 occurrence(s)):" in formatted
+        assert "Line 26, Col 26 | value: -9 | hits: 1" in formatted
+        assert "50" not in formatted
+
+    def test_format_report_filtered_function_clean(self) -> None:
+        records = [record(26, 26, value=-9)]
+        report = build_report(records, root=Path("/tmp/staged"))
+        formatted = format_report(report, function="other_func")
+        assert (
+            formatted == "All negative pointer offsets in function `other_func` "
+            "resolved! (0 occurrences)"
+        )

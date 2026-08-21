@@ -130,6 +130,29 @@ class InstrumentationReport(BaseModel):
     def is_clean(self) -> bool:
         return not self.occurrences
 
+    def for_function(self, function: str) -> InstrumentationReport:
+        """Filter occurrences to only those within the named function."""
+        return self.model_copy(
+            update={
+                "occurrences": tuple(
+                    occ for occ in self.occurrences if occ.function == function
+                )
+            }
+        )
+
+    def for_file(self, file: Path | str) -> InstrumentationReport:
+        """Filter occurrences to only those within the given source file."""
+        target = normalise_path(file)
+        return self.model_copy(
+            update={
+                "occurrences": tuple(
+                    occ
+                    for occ in self.occurrences
+                    if normalise_path(occ.file) == target
+                )
+            }
+        )
+
 
 class RepairTarget(BaseModel):
     """A scope handed to the agent in a single invocation.
