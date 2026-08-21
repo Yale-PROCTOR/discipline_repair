@@ -101,7 +101,7 @@ class RunConfig(BaseModel):
     """Root for the staging copy.  A temporary directory is used when unset."""
 
     artifacts_dir: Path | None = None
-    """Where the run's evidence goes.  `<output>/.dr_agent` when unset."""
+    """Where the run's evidence goes."""
 
     @classmethod
     def under(cls, run_dir: Path, **options: Any) -> RunConfig:

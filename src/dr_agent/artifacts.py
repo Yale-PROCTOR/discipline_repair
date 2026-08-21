@@ -1,4 +1,4 @@
-"""Evidence written for one run, under `<workspace>/.dr_agent`."""
+"""Evidence written for one run."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-ARTIFACT_DIR = ".dr_agent"
 LOG_NAME = "log.err"
 DEFAULT_LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 

@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from dr_agent.artifacts import ARTIFACT_DIR
 from dr_agent.command import run_command
 from dr_agent.project import (
     WorkspaceError,
@@ -66,23 +65,6 @@ class TestPrepareWorkspace:
         with pytest.raises(WorkspaceError, match="not empty"):
             prepare_workspace(source, destination)
 
-    def test_the_artifact_directory_does_not_count_as_occupied(
-        self, source: Path, tmp_path: Path
-    ) -> None:
-        """The transcript starts before the copy, so the destination already has it."""
-        destination = tmp_path / "out"
-        (destination / ARTIFACT_DIR).mkdir(parents=True)
-        assert prepare_workspace(source, destination) == destination
-
-    def test_artifacts_are_not_copied_into_a_staged_tree(
-        self, source: Path, tmp_path: Path
-    ) -> None:
-        """Otherwise every instrumentation pass duplicates the run's own evidence."""
-        (source / ARTIFACT_DIR).mkdir()
-        (source / ARTIFACT_DIR / "run.log").write_text("x")
-        workspace = prepare_workspace(source, tmp_path / "out")
-        assert not (workspace / ARTIFACT_DIR).exists()
-
     def test_rejects_a_project_without_a_manifest(self, tmp_path: Path) -> None:
         empty = tmp_path / "empty"
         empty.mkdir()
@@ -107,19 +89,6 @@ class TestDeliver:
 
         out = deliver(workspace, tmp_path / "out")
         assert not (out / "target").exists()
-
-    def test_it_lands_beside_the_run_artifacts(
-        self, source: Path, tmp_path: Path
-    ) -> None:
-        """The transcript is already there when the project arrives."""
-        workspace = prepare_workspace(source, tmp_path / "staging")
-        destination = tmp_path / "out"
-        (destination / ARTIFACT_DIR).mkdir(parents=True)
-        (destination / ARTIFACT_DIR / "log.err").write_text("x")
-
-        deliver(workspace, destination)
-        assert (destination / ARTIFACT_DIR / "log.err").exists()
-        assert (destination / "Cargo.toml").exists()
 
 
 class TestCheckpointing:
@@ -150,25 +119,7 @@ class TestCheckpointing:
         assert (workspace / "src" / "lib.rs").read_text() == "// a good repair\n"
 
 
-class TestArtifactSurvival:
-    """Evidence lives inside the workspace, so `revert` must not be able to take it.
-
-    The rejected attempts are exactly the ones worth reading afterwards.
-    """
-
-    def test_artifacts_survive_a_revert(self, source: Path, tmp_path: Path) -> None:
-        workspace = prepare_workspace(source, tmp_path / "out")
-        init_checkpoint(workspace)
-
-        evidence = workspace / ARTIFACT_DIR / "iterations" / "01-x" / "prompt.md"
-        evidence.parent.mkdir(parents=True)
-        evidence.write_text("the prompt that was sent\n")
-
-        (workspace / "src" / "lib.rs").write_text("// a bad repair\n")
-        assert revert(workspace)
-
-        assert evidence.read_text() == "the prompt that was sent\n"
-
+class TestBuildOutputExclusion:
     def test_build_output_is_never_committed(
         self, source: Path, tmp_path: Path
     ) -> None:
@@ -182,18 +133,6 @@ class TestArtifactSurvival:
 
         tracked = run_command(["git", "ls-files"], cwd=workspace).stdout
         assert "target" not in tracked
-
-    def test_artifacts_are_never_committed(self, source: Path, tmp_path: Path) -> None:
-        """A tracked artifact directory could not be excluded later."""
-        workspace = prepare_workspace(source, tmp_path / "out")
-        (workspace / ARTIFACT_DIR).mkdir()
-        (workspace / ARTIFACT_DIR / "run.log").write_text("x")
-
-        init_checkpoint(workspace)
-        checkpoint(workspace, "repair")
-
-        tracked = run_command(["git", "ls-files"], cwd=workspace).stdout
-        assert ARTIFACT_DIR not in tracked
 
 
 class TestInheritedHistory:

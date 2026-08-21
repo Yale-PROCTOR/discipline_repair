@@ -8,7 +8,6 @@ from typing import Any
 
 from dr_agent import agents
 from dr_agent.artifacts import (
-    ARTIFACT_DIR,
     LOG_NAME,
     RunArtifacts,
     redirect_streams,
@@ -81,7 +80,7 @@ def test_runner_for(config: RunConfig) -> TestRunner:
 
 def evidence_dir(config: RunConfig) -> Path:
     """Where the run writes what explains it, never inside the delivered project."""
-    return config.artifacts_dir or config.output / ARTIFACT_DIR
+    return config.artifacts_dir or config.output.parent / "artifacts"
 
 
 def instrumentation_for(config: RunConfig, artifacts: RunArtifacts) -> Instrumentation:

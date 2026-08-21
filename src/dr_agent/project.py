@@ -6,15 +6,14 @@ import logging
 import shutil
 from pathlib import Path
 
-from dr_agent.artifacts import ARTIFACT_DIR
 from dr_agent.command import run_command
 
 logger = logging.getLogger(__name__)
 
 GIT_DIR = ".git"
 
-_EXCLUDED_FROM_COPY = ("target", GIT_DIR, ARTIFACT_DIR)
-_EXCLUDED_WITH_HISTORY = ("target", ARTIFACT_DIR)
+_EXCLUDED_FROM_COPY = ("target", GIT_DIR)
+_EXCLUDED_WITH_HISTORY = ("target",)
 
 CHECKPOINT_MESSAGE = "dr-agent checkpoint"
 
@@ -57,13 +56,8 @@ def _drop_a_borrowed_gitdir(project: Path) -> None:
 
 
 def check_destination(destination: Path) -> None:
-    """Refuse a destination holding anything but this run's own artifacts."""
-    existing = [
-        entry
-        for entry in (destination.iterdir() if destination.exists() else ())
-        if entry.name != ARTIFACT_DIR
-    ]
-    if existing:
+    """Refuse a destination holding existing files."""
+    if destination.exists() and any(destination.iterdir()):
         raise WorkspaceError(f"output destination is not empty: {destination}")
 
 
@@ -112,17 +106,16 @@ def init_checkpoint(project: Path) -> bool:
 
 
 def _write_exclusions(project: Path) -> None:
-    """Keep the artifacts and the build output out of the checkpoints.
+    """Keep the build output out of the checkpoints.
 
     `git add -A` will not stage an ignored path and `git clean -fd` carries no `-x`,
-    so an excluded directory also survives a rollback -- which is what lets the
-    evidence for a rejected attempt outlive it.  This must happen before the
+    so an excluded directory also survives a rollback.  This must happen before the
     baseline commit: once a path is tracked, excluding it later has no effect.
     """
     exclude = project / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     with exclude.open("a", encoding="utf-8") as handle:
-        handle.write(f"\n/{ARTIFACT_DIR}/\n/target/\n")
+        handle.write("\n/target/\n")
 
 
 def diff(project: Path) -> str:

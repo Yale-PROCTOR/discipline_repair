@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from dr_agent import cargo
-from dr_agent.artifacts import ARTIFACT_DIR, LOG_NAME
+from dr_agent.artifacts import LOG_NAME
 from dr_agent.envelope import StageOutput
 from dr_agent.models import BuildResult
 from dr_agent.runner import STAGE_VERSION
@@ -162,7 +162,7 @@ class TestPlacement:
         assert (envelope.artifacts / LOG_NAME).exists()
         assert (envelope.artifacts / "config.json").exists()
         assert (envelope.artifacts / "report.json").exists()
-        assert not (envelope.rust_out / ARTIFACT_DIR).exists()
+        assert not (envelope.rust_out / "artifacts").exists()
 
     def test_the_log_is_named_relative_to_the_artifacts_dir(
         self, envelope: Envelope
@@ -190,7 +190,7 @@ class TestPlacement:
             config={"agent": "fake", "replay": envelope.reports(CLEAN)},
         )
         assert envelope.run() == 0
-        assert (envelope.rust_out / ARTIFACT_DIR / LOG_NAME).exists()
+        assert (envelope.rust_out.parent / "artifacts" / LOG_NAME).exists()
 
 
 @pytest.mark.usefixtures("passing_build")
