@@ -193,6 +193,11 @@ class TestTheEnvelope:
         assert used["agent"] == "fake"
         assert used["max_iterations"] == 3
 
+    def test_model_flag_sets_agent_model(self, run: Run) -> None:
+        run.invoke(CLEAN, extra=["--model", "opencode/x-preview-f-free"])
+        used = run.result().config_used
+        assert used["model"] == "opencode/x-preview-f-free"
+
 
 class TestSilence:
     def test_a_successful_run_says_nothing(

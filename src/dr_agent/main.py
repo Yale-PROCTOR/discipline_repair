@@ -52,6 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--agent-model",
+        "--model",
+        dest="agent_model",
         default=None,
         help="pin the agent binary to this model (default: the binary's own)",
     )
