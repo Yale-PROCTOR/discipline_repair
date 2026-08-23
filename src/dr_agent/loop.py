@@ -203,11 +203,11 @@ def _record_attempt(
     if patch:
         artifacts.write(f"{where}/attempt.diff", patch)
     if record.agent is not None:
-        # Kept apart: an event stream is only parseable if diagnostics are not
-        # interleaved into it.
-        artifacts.write(f"{where}/agent.stdout", record.agent.stdout)
-        if record.agent.stderr:
-            artifacts.write(f"{where}/agent.stderr", record.agent.stderr)
+        artifacts.write(f"{where}/agent.jsonl", record.agent.stdout)
+        artifacts.write(
+            f"{where}/agent.log",
+            record.agent.rendered_log or record.agent.output,
+        )
     if record.verdict is not None:
         artifacts.write_model(f"{where}/verdict.json", record.verdict)
     if after is not None:

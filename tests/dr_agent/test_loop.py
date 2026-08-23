@@ -359,7 +359,8 @@ class TestEvidence:
         )
         written = self.attempt(config, artifacts)
         assert "Negative pointer offsets" in (written / "prompt.md").read_text()
-        assert (written / "agent.stdout").read_text() == "I fixed it."
+        assert (written / "agent.jsonl").read_text() == "I fixed it."
+        assert (written / "agent.log").read_text() == "I fixed it."
         assert '"decision":"reject"' in (
             (written / "verdict.json").read_text().replace(" ", "")
         )

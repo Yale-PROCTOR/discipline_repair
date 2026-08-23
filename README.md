@@ -99,7 +99,7 @@ lays out a stage, so nothing of ours ends up inside the project being handed on:
       instrument/NNN/    one directory per instrumentation pass
       iterations/NN-<target>/
                          prompt.md, before.json, after.json, verdict.json,
-                         agent.stdout, agent.stderr, attempt.diff
+                         agent.jsonl, agent.log, attempt.diff
   work/                staging copies; scratch, not output
 ```
 

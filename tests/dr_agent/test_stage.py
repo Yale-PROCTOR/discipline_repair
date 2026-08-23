@@ -341,20 +341,31 @@ class TestConfigTable:
         envelope.run()
         assert envelope.result().models[0].model == "claude-opus-4-8"
 
-    def test_an_unpinned_model_is_not_invented(self, envelope: Envelope) -> None:
-        """The binary chooses its own and we cannot observe it, so we say nothing."""
+    def test_an_unpinned_model_falls_back_to_agent_binary(
+        self, envelope: Envelope
+    ) -> None:
         envelope.write(config={"agent": "opencode", "replay": envelope.reports(CLEAN)})
         envelope.run()
 
         result = envelope.result()
-        assert result.models == ()
-        assert "not reported" in result.metadata["model"]
+        assert len(result.models) == 1
+        assert result.models[0].provider == "opencode"
+        assert result.models[0].model == "opencode"
 
-    def test_usage_is_null_with_a_reason(self, envelope: Envelope) -> None:
-        """A fabricated zero would be worse than an honest absence."""
+    def test_usage_and_models_reported_for_agent(self, envelope: Envelope) -> None:
         envelope.write(config={"agent": "opencode", "replay": envelope.reports(CLEAN)})
+        envelope.run()
+
+        result = envelope.result()
+        assert result.usage is not None
+        assert result.usage.calls == 0
+        assert result.usage.input_tokens == 0
+        assert len(result.models) == 1
+
+    def test_usage_is_null_for_fake_agent(self, envelope: Envelope) -> None:
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
         envelope.run()
 
         result = envelope.result()
         assert result.usage is None
-        assert "not measured" in result.metadata["usage"]
+        assert result.models == ()

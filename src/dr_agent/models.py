@@ -218,6 +218,18 @@ class TestResult(BaseModel):
         return self.outcome is TestOutcome.FAILED
 
 
+class AgentMetrics(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    __test__ = False
+
+    total_tokens: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    tool_calls_count: int = 0
+    tool_calls_breakdown: dict[str, int] = Field(default_factory=dict)
+
+
 class AgentRun(BaseModel):
     """The result of one coding-agent invocation."""
 
@@ -232,6 +244,8 @@ class AgentRun(BaseModel):
 
     stderr: str = ""
     duration_s: float = 0.0
+    rendered_log: str = ""
+    metrics: AgentMetrics = Field(default_factory=AgentMetrics)
 
     @property
     def ok(self) -> bool:
@@ -299,3 +313,36 @@ class RunResult(BaseModel):
     @property
     def repaired_all(self) -> bool:
         return self.final.is_clean
+
+    @property
+    def cumulative_metrics(self) -> dict[str, Any]:
+        total_in = sum(
+            it.agent.metrics.input_tokens for it in self.iterations if it.agent
+        )
+        total_out = sum(
+            it.agent.metrics.output_tokens for it in self.iterations if it.agent
+        )
+        total_tok = sum(
+            it.agent.metrics.total_tokens for it in self.iterations if it.agent
+        )
+        total_cost = sum(
+            it.agent.metrics.cost_usd for it in self.iterations if it.agent
+        )
+        total_calls = sum(
+            it.agent.metrics.tool_calls_count for it in self.iterations if it.agent
+        )
+        breakdown: dict[str, int] = {}
+        for it in self.iterations:
+            if it.agent:
+                for k, v in it.agent.metrics.tool_calls_breakdown.items():
+                    breakdown[k] = breakdown.get(k, 0) + v
+        total_duration = sum(it.agent.duration_s for it in self.iterations if it.agent)
+        return {
+            "total_tokens": total_tok,
+            "input_tokens": total_in,
+            "output_tokens": total_out,
+            "cost_usd": total_cost,
+            "tool_calls_count": total_calls,
+            "tool_calls_breakdown": breakdown,
+            "agent_duration_s": total_duration,
+        }

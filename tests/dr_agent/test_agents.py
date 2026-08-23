@@ -174,3 +174,39 @@ class TestFakeAgentBinary:
         """A no-op agent should look exactly like a repair that achieved nothing."""
         FakeAgentBinary().run("do it", tmp_path, 1.0)
         assert list(tmp_path.iterdir()) == []
+
+
+class TestRenderAndExtractTrajectory:
+    def test_render_and_extract_from_jsonl(self) -> None:
+        sample_jsonl = (
+            '{"type": "step_start", "part": {"type": "step-start"}}\n'
+            '{"type": "text", "part": {"type": "text", '
+            '"text": "I will run .scripts/check_offsets.sh."}}\n'
+            '{"type": "tool_use", "part": {"type": "tool", "tool": "bash", '
+            '"state": {"status": "completed", "input": {"command": "cargo check"}, '
+            '"output": "Finished dev profile"}}}\n'
+            '{"type": "step_finish", "part": {"type": "step-finish", '
+            '"tokens": {"total": 500, "input": 450, "output": 50}, "cost": 0.005}}\n'
+        )
+
+        rendered, metrics = agents.render_and_extract_trajectory(sample_jsonl)
+        assert "[Tool Call: bash]" in rendered
+        assert "command: cargo check" in rendered
+        assert "Finished dev profile" in rendered
+        assert "[Assistant]:" in rendered
+        assert "I will run .scripts/check_offsets.sh." in rendered
+        assert "Agent Trajectory Summary:" in rendered
+
+        assert metrics.total_tokens == 500
+        assert metrics.input_tokens == 450
+        assert metrics.output_tokens == 50
+        assert metrics.cost_usd == 0.005
+        assert metrics.tool_calls_count == 1
+        assert metrics.tool_calls_breakdown == {"bash": 1}
+
+    def test_render_plain_text_fallback(self) -> None:
+        text = "I modified the code directly without structured tools."
+        rendered, metrics = agents.render_and_extract_trajectory(text)
+        assert rendered == text
+        assert metrics.total_tokens == 0
+        assert metrics.tool_calls_count == 0

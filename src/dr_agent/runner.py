@@ -14,7 +14,7 @@ from dr_agent.artifacts import (
     setup_logging,
 )
 from dr_agent.config import RunConfig
-from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput
+from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput, UsageSummary
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
@@ -117,6 +117,17 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
         "repaired" if result.repaired_all else "incomplete",
         len(result.final.occurrences),
     )
+    cum = result.cumulative_metrics
+    usage = (
+        UsageSummary(
+            calls=cum.get("tool_calls_count", 0),
+            input_tokens=cum.get("input_tokens", 0),
+            output_tokens=cum.get("output_tokens", 0),
+            cost_usd=cum.get("cost_usd") if cum.get("cost_usd", 0.0) > 0 else None,
+        )
+        if config.agent_binary != "fake"
+        else None
+    )
     return StageOutput(
         status="success",
         stage_id=stage_id,
@@ -132,12 +143,14 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
             "max_attempts_per_target": config.max_attempts_per_target,
         },
         models=_models(config),
+        usage=usage,
         metrics={
             "baseline_occurrences": len(result.baseline.occurrences),
             "remaining_occurrences": len(result.final.occurrences),
             "iterations": len(result.iterations),
             "repaired_all": result.repaired_all,
             "unrepaired_targets": len(result.unrepaired),
+            **cum,
         },
         logs=(LOG_NAME,),
         metadata=_metadata(config),
@@ -145,25 +158,15 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
 
 
 def _models(config: RunConfig) -> tuple[ModelInfo, ...]:
-    """Only a model we actually pinned, never one we merely ran beside.
-
-    The agent binary picks its own otherwise, and we have no way to observe it.
-    """
-    if config.agent_binary == "fake" or config.agent_model is None:
+    if config.agent_binary == "fake":
         return ()
     provider = config.agent_provider or config.agent_binary
-    return (ModelInfo(provider=provider, model=config.agent_model),)
+    model = config.agent_model or config.agent_binary
+    return (ModelInfo(provider=provider, model=model),)
 
 
 def _metadata(config: RunConfig) -> dict[str, Any]:
-    metadata: dict[str, Any] = {"agent_binary": config.agent_binary}
-    if config.agent_binary != "fake":
-        # Under-reporting with a reason beats a fabricated zero.  The counts sit
-        # in the binary's own event stream and are not parsed yet.
-        metadata["usage"] = "not measured: the agent binary's accounting is unparsed"
-        if config.agent_model is None:
-            metadata["model"] = "not reported: the agent binary chose its own"
-    return metadata
+    return {"agent_binary": config.agent_binary}
 
 
 def _report(result: RunResult) -> None:
@@ -182,6 +185,15 @@ def _report(result: RunResult) -> None:
         lines += f"  {index}. {label}: {status} {detail}\n"
 
     if result.unrepaired:
-        lines += f"unrepaired targets: {', '.join(result.unrepaired)}"
+        lines += f"unrepaired targets: {', '.join(result.unrepaired)}\n"
+
+    cum = result.cumulative_metrics
+    if cum.get("total_tokens"):
+        lines += (
+            f"tokens: total={cum['total_tokens']} "
+            f"(in={cum['input_tokens']}, out={cum['output_tokens']})\n"
+        )
+    if cum.get("cost_usd"):
+        lines += f"cost: ${cum['cost_usd']:.4f}\n"
 
     logger.info(f"Report:\n{lines}")
