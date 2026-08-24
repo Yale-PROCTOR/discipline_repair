@@ -10,7 +10,10 @@
 #SBATCH --mem=100G
 #SBATCH --cpus-per-task=8
 
-bench_dir="$(realpath Test-Corpus)"
+set -euo pipefail
+
+SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+bench_dir="${SCRIPT_DIR}/Test-Corpus"
 
 # all projects bundles
 mapfile -d '' project_dirs < <(find "${bench_dir}/Public-Tests" -mindepth 2 -maxdepth 2 -xtype d -print0)
@@ -26,16 +29,15 @@ mapfile -d '' project_dirs < <(find "${bench_dir}/Public-Tests" -mindepth 2 -max
 # mapfile -d '' project_dirs < <(find "${bench_dir}/negative-index" -mindepth 1 -maxdepth 1 -xtype d -print0)
 # mapfile -d '' project_dirs < <(find "${bench_dir}/synthetic" -mindepth 1 -maxdepth 1 -xtype d -print0)
 
-postfix=""
 agent="opencode" # claude-code, opencode, or fake
-output_root="runs"
-max_iterations="6"
+model="opencode/x-preview-f-free"
+output_root="${SCRIPT_DIR}/runs"
+postfix=""
 
 for project_dir in "${project_dirs[@]}"; do
     run_dir="${output_root}/${project_dir#"${bench_dir}/"}${postfix}"
 
-    # Alternatively, beside the source
-    # run_dir="${project_dir}${postfix}"
+    echo "[$(date +'%Y-%m-%d %H:%M:%S')] Running: ${project_dir} -> ${run_dir}"
 
     # The destination has to be empty
     rm -rf "${run_dir}"
@@ -44,5 +46,5 @@ for project_dir in "${project_dirs[@]}"; do
         --rust-project "${project_dir}" \
         --run-dir "${run_dir}" \
         --agent "${agent}" \
-        --max-iterations "${max_iterations}"
+        --model "${model}"
 done
