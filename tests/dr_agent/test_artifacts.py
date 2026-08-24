@@ -108,7 +108,7 @@ class TestPaths:
         config = RunConfig(rust_project=Path("in"), output=Path("out"))
         artifacts = RunArtifacts(tmp_path / "run")
         target = artifacts.write_model("config.json", config)
-        assert json.loads(target.read_text())["max_iterations"] == 6
+        assert json.loads(target.read_text())["max_attempts_per_target"] == 2
 
 
 class TestIterationSlug:

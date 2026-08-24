@@ -298,7 +298,7 @@ class TestConfigTable:
         envelope.write(
             config={
                 "agent": "fake",
-                "max_iterations": 3,
+                "max_attempts_per_target": 3,
                 "replay": envelope.reports(CLEAN),
             }
         )
@@ -306,8 +306,7 @@ class TestConfigTable:
 
         used = envelope.result().config_used
         assert used["agent"] == "fake"
-        assert used["max_iterations"] == 3
-        assert used["max_attempts_per_target"] == 2
+        assert used["max_attempts_per_target"] == 3
 
     def test_a_pinned_model_is_reported(self, envelope: Envelope) -> None:
         envelope.write(

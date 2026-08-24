@@ -66,15 +66,8 @@ class RunConfig(BaseModel):
     what decides whether the stage can name one.
     """
 
-    max_iterations: int = Field(default=6, ge=1)
-    """Total repair attempts across all targets."""
-
     max_attempts_per_target: int = Field(default=2, ge=1)
-    """Consecutive failures tolerated on one target before it is abandoned.
-
-    Abandoning a target rather than exhausting the whole budget on it keeps partial
-    progress useful: other targets still get their turn.
-    """
+    """Maximum consecutive failures tolerated on one target before it is abandoned."""
 
     agent_timeout_s: float = Field(default=900.0, gt=0)
     build_timeout_s: float = Field(default=600.0, gt=0)

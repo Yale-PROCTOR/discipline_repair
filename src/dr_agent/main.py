@@ -89,10 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="test_infrastructure checkout (default: the vendored copy)",
     )
     parser.add_argument(
-        "--max-iterations",
+        "--max-attempts",
+        "--max-attempts-per-target",
+        dest="max_attempts_per_target",
         type=int,
-        default=6,
-        help="total repair attempts across all targets",
+        default=RunConfig.model_fields["max_attempts_per_target"].default,
+        help="maximum repair attempts per target function before abandonment",
     )
     parser.add_argument(
         "--keep-instrument-workspaces",
@@ -134,7 +136,7 @@ def _config(args: argparse.Namespace) -> RunConfig:
         agent_binary=args.agent,
         agent_model=args.agent_model,
         agent_provider=args.agent_provider,
-        max_iterations=args.max_iterations,
+        max_attempts_per_target=args.max_attempts_per_target,
         replay=tuple(args.replay or ()),
         analyzer_root=args.analyzer_root,
         test_runner=args.test_runner,

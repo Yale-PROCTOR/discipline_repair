@@ -139,7 +139,6 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
         config_used={
             "agent": config.agent_binary,
             "model": config.agent_model,
-            "max_iterations": config.max_iterations,
             "max_attempts_per_target": config.max_attempts_per_target,
         },
         models=_models(config),

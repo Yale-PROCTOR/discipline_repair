@@ -151,7 +151,7 @@ class TestExitCode:
         assert run.invoke(CLEAN) == 1
 
     def test_a_refused_configuration_exits_one(self, run: Run) -> None:
-        assert run.invoke(CLEAN, extra=["--max-iterations", "0"]) == 1
+        assert run.invoke(CLEAN, extra=["--max-attempts", "0"]) == 1
 
 
 class TestTheEnvelope:
@@ -180,18 +180,18 @@ class TestTheEnvelope:
 
     def test_a_refused_configuration_still_leaves_one(self, run: Run) -> None:
         """No run means no log to write into, but an envelope is still owed."""
-        run.invoke(CLEAN, extra=["--max-iterations", "0"])
+        run.invoke(CLEAN, extra=["--max-attempts", "0"])
 
         result = run.result()
         assert result.status == "failure"
         assert result.error
 
     def test_what_took_effect_is_reported(self, run: Run) -> None:
-        run.invoke(CLEAN, extra=["--max-iterations", "3"])
+        run.invoke(CLEAN, extra=["--max-attempts", "3"])
 
         used = run.result().config_used
         assert used["agent"] == "fake"
-        assert used["max_iterations"] == 3
+        assert used["max_attempts_per_target"] == 3
 
     def test_model_flag_sets_agent_model(self, run: Run) -> None:
         run.invoke(CLEAN, extra=["--model", "opencode/x-preview-f-free"])

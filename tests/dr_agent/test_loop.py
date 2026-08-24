@@ -59,7 +59,7 @@ def source(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def config(source: Path, tmp_path: Path) -> RunConfig:
-    return RunConfig(rust_project=source, output=tmp_path / "out", max_iterations=4)
+    return RunConfig(rust_project=source, output=tmp_path / "out")
 
 
 @pytest.fixture
@@ -208,9 +208,7 @@ class TestBuildFailure:
 class TestBudget:
     def test_iterations_are_bounded(self, config: RunConfig) -> None:
         result = run_repair(
-            config.model_copy(
-                update={"max_iterations": 1, "max_attempts_per_target": 99}
-            ),
+            config.model_copy(update={"max_attempts_per_target": 1}),
             instrumentation=ReplayInstrumentation([report(81)]),
             agent=FakeAgentBinary(edits("// no progress\n")),
             tests=ScriptedTestRunner(PASSING),

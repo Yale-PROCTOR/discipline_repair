@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import logging
 import shutil
 import tempfile
@@ -108,7 +109,7 @@ def _iterate(
     last_verdict: dict[str, GateVerdict] = {}
     abandoned: set[str] = set()
 
-    for index in range(1, config.max_iterations + 1):
+    for index in itertools.count(1):
         if current.is_clean:
             logger.info("no occurrences remain; stopping")
             break

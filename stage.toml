@@ -19,6 +19,5 @@ rule_set     = false
 [config]
 agent = { type = "string", default = "opencode", doc = "coding agent binary to drive: claude-code, opencode, or fake" }
 model = { type = "string", default = "", doc = "pin the agent to this model; its own default when unset" }
-max_iterations = { type = "integer", default = 6, doc = "total repair attempts across all targets" }
 max_attempts_per_target = { type = "integer", default = 2, doc = "failures tolerated on one target before it is abandoned" }
 replay = { type = "array", default = [], doc = "testing: replay recorded instrumentation reports instead of running the analyzer" }

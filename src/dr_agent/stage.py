@@ -19,7 +19,6 @@ from dr_agent.envelope import ContractError, StageInput, StageOutput
 from dr_agent.runner import STAGE_ID
 
 _PASSED_THROUGH = (
-    "max_iterations",
     "max_attempts_per_target",
     "agent_timeout_s",
     "build_timeout_s",
