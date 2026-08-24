@@ -249,7 +249,7 @@ class TestAnalyzer:
         PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
         env = tool.phase("build")[2]
         assert "PATH" in env
-        assert env["RUSTUP_TOOLCHAIN"] == "nightly"
+        assert env["RUSTUP_TOOLCHAIN"] == "nightly-2025-06-23"
         assert "libruntime.rlib" in env["RUSTFLAGS"]
         assert "RUSTC_WORKSPACE_WRAPPER" in env
         assert "CARGO_TARGET_DIR" in env
@@ -473,3 +473,29 @@ class TestFormatReport:
             formatted == "All negative pointer offsets in function `other_func` "
             "resolved! (0 occurrences)"
         )
+
+
+class TestDetectToolchain:
+    def test_falls_back_to_default_when_no_toolchain_file(self, tmp_path: Path) -> None:
+        assert analyzer_mod.detect_toolchain(tmp_path) == analyzer_mod.DEFAULT_TOOLCHAIN
+
+    def test_reads_rust_toolchain_file(self, tmp_path: Path) -> None:
+        (tmp_path / "rust-toolchain").write_text("nightly-2025-06-23\n")
+        assert analyzer_mod.detect_toolchain(tmp_path) == "nightly-2025-06-23"
+
+    def test_reads_rust_toolchain_toml_file(self, tmp_path: Path) -> None:
+        (tmp_path / "rust-toolchain.toml").write_text(
+            '[toolchain]\nchannel = "nightly-2025-06-23"\n'
+        )
+        assert analyzer_mod.detect_toolchain(tmp_path) == "nightly-2025-06-23"
+
+    def test_override_takes_precedence_in_analyzer(
+        self, tmp_path: Path, tool: FakeTool
+    ) -> None:
+        (tmp_path / "rust-toolchain").write_text("nightly-2025-06-23\n")
+        (tmp_path / "Cargo.toml").write_text("[package]\nname = 't'\n")
+        PtrOffsetAnalyzer(Path("/opt/analyzer"), toolchain="custom-nightly").report(
+            tmp_path
+        )
+        env = tool.phase("build")[2]
+        assert env["RUSTUP_TOOLCHAIN"] == "custom-nightly"

@@ -30,12 +30,33 @@ from dr_agent.testrunner import default_testinfra_root
 logger = logging.getLogger(__name__)
 
 LOG_NAME = "PTR_ANALYSIS.jsonl"
-DEFAULT_TOOLCHAIN = "nightly"
+DEFAULT_TOOLCHAIN = "nightly-2025-06-23"
 
 _FRAME = re.compile(
     r"^\s*\d+:\s+(?P<symbol>\S.*?)\n\s+at (?P<file>.+):(?P<line>\d+):(?P<column>\d+)$",
     re.MULTILINE,
 )
+
+
+def detect_toolchain(
+    project: Path | None = None, fallback: str = DEFAULT_TOOLCHAIN
+) -> str:
+    """Read toolchain from project's `rust-toolchain` / `rust-toolchain.toml`."""
+    if project is not None:
+        pin = project / "rust-toolchain"
+        if pin.is_file():
+            text = pin.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        pin_toml = project / "rust-toolchain.toml"
+        if pin_toml.is_file():
+            for line in pin_toml.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("channel"):
+                    val = line.split("=", 1)[-1].strip().strip('"').strip("'")
+                    if val:
+                        return val
+    return fallback
 
 
 def default_root() -> Path:
@@ -166,7 +187,7 @@ class PtrOffsetAnalyzer:
         *,
         testinfra_root: Path | None = None,
         test_package: Path | None = None,
-        toolchain: str = DEFAULT_TOOLCHAIN,
+        toolchain: str | None = None,
         timeout_s: float = 900.0,
         artifacts: Path | None = None,
     ) -> None:
@@ -176,22 +197,25 @@ class PtrOffsetAnalyzer:
         self._toolchain = toolchain
         self._timeout_s = timeout_s
         self._artifacts = artifacts
-        self._built = False
+        self._built: str | None = None
         self._calls = 0
 
     def report(
         self, project: Path, *, compile_only: bool = False
     ) -> InstrumentationReport:
-        self._build_tool()
-        self._calls += 1
         project_abs = project.resolve()
+        toolchain = self._toolchain or detect_toolchain(project_abs)
+        self._build_tool(toolchain=toolchain)
+        self._calls += 1
         target_dir = project_abs / "target" / "instrumented"
 
         with tempfile.TemporaryDirectory(prefix="dr-instrument-") as temp_dir:
             log = Path(temp_dir) / LOG_NAME
 
             # Phase A: Compile and instrument the crate
-            compile_res = self._compile(project_abs, target_dir=target_dir)
+            compile_res = self._compile(
+                project_abs, toolchain=toolchain, target_dir=target_dir
+            )
             if not compile_res.ok:
                 self._keep(compile_res, log=log)
                 raise InstrumentationError(
@@ -207,6 +231,7 @@ class PtrOffsetAnalyzer:
             # Phase B: Dynamic test driving via testinfra
             exercise = self._drive_testinfra(
                 project_abs,
+                toolchain=toolchain,
                 log=log,
             )
             if not log.exists() and (project_abs / LOG_NAME).exists():
@@ -228,20 +253,23 @@ class PtrOffsetAnalyzer:
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
 
-    def _compile(self, project: Path, *, target_dir: Path) -> CommandResult:
+    def _compile(
+        self, project: Path, *, toolchain: str, target_dir: Path
+    ) -> CommandResult:
         """Phase A: compile target under RUSTC_WORKSPACE_WRAPPER."""
         argv = ["cargo", "build", "--manifest-path", str(project / "Cargo.toml")]
         return run_command(
             argv,
             cwd=project,
             timeout_s=self._timeout_s,
-            env=self._env(wrapper=True, target_dir=target_dir),
+            env=self._env(toolchain=toolchain, wrapper=True, target_dir=target_dir),
         )
 
     def _drive_testinfra(
         self,
         project: Path,
         *,
+        toolchain: str,
         log: Path,
     ) -> CommandResult:
         """Phase B: dynamically drive tests using testinfra."""
@@ -262,15 +290,15 @@ class PtrOffsetAnalyzer:
             cmd,
             cwd=project,
             timeout_s=self._timeout_s,
-            env=self._testinfra_env(log=log),
+            env=self._testinfra_env(toolchain=toolchain, log=log),
         )
 
-    def _testinfra_env(self, *, log: Path) -> dict[str, str]:
+    def _testinfra_env(self, *, toolchain: str, log: Path) -> dict[str, str]:
         """Environment passed to testinfra with wrapper, logger and runtime settings."""
         runtime = self._root / "runtime" / "target" / "release"
         env = dict(os.environ)
         env["ANALYZER_LOG_FILE"] = str(log.resolve())
-        env["RUSTUP_TOOLCHAIN"] = self._toolchain
+        env["RUSTUP_TOOLCHAIN"] = toolchain
         env["RUSTC_WORKSPACE_WRAPPER"] = str(
             self._root / "instrumenter" / "target" / "release" / "instrumenter"
         )
@@ -291,9 +319,9 @@ class PtrOffsetAnalyzer:
         if log.exists():
             shutil.copyfile(log, into / LOG_NAME)
 
-    def _build_tool(self) -> None:
+    def _build_tool(self, *, toolchain: str) -> None:
         """Build the instrumenter and the runtime shim; cargo no-ops when fresh."""
-        if self._built:
+        if self._built == toolchain:
             return
         for package in ("instrumenter", "runtime"):
             manifest = self._root / package / "Cargo.toml"
@@ -301,31 +329,32 @@ class PtrOffsetAnalyzer:
                 ["cargo", "build", "--release", "--manifest-path", str(manifest)],
                 cwd=self._root,
                 timeout_s=self._timeout_s,
-                env=self._env(),
+                env=self._env(toolchain=toolchain),
             )
             if not result.ok:
                 raise InstrumentationError(
                     f"could not build the analyzer's {package} "
                     f"(exit {result.exit_code}): {result.output}"
                 )
-        self._built = True
+        self._built = toolchain
 
     def _env(
         self,
         *,
+        toolchain: str,
         wrapper: bool = False,
         log: Path | None = None,
         target_dir: Path | None = None,
     ) -> dict[str, str]:
         """Inherit environment variables and inject instrumenter/runtime settings.
 
-        `RUSTUP_TOOLCHAIN` overrides any pin the project carries.
+        `RUSTUP_TOOLCHAIN` sets the toolchain for the compiler and wrapper.
         `CARGO_TARGET_DIR` isolates instrumented build artifacts under
         `project/target/instrumented`.
         """
         runtime = self._root / "runtime" / "target" / "release"
         env = dict(os.environ)
-        env["RUSTUP_TOOLCHAIN"] = self._toolchain
+        env["RUSTUP_TOOLCHAIN"] = toolchain
         env["RUSTFLAGS"] = (
             f"-L {runtime / 'deps'} "
             f"--extern runtime_logger={runtime / 'libruntime.rlib'} "
@@ -458,8 +487,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--toolchain",
-        default=DEFAULT_TOOLCHAIN,
-        help="rustup toolchain override (default: nightly)",
+        default=None,
+        help=(
+            f"rustup toolchain override (default: auto-detect from project, "
+            f"fallback: {DEFAULT_TOOLCHAIN})"
+        ),
     )
     parser.add_argument(
         "--timeout-s",
