@@ -251,8 +251,10 @@ class TestAnalyzer:
         assert "PATH" in env
         assert env["RUSTUP_TOOLCHAIN"] == "nightly-2025-06-23"
         assert "libruntime.rlib" in env["RUSTFLAGS"]
+        assert "-C instrument-coverage" in env["RUSTFLAGS"]
         assert "RUSTC_WORKSPACE_WRAPPER" in env
         assert "CARGO_TARGET_DIR" in env
+        assert "LLVM_PROFILE_FILE" in env
 
     def test_the_exercise_pass_sets_analyzer_log_file(
         self, project: Path, tool: FakeTool

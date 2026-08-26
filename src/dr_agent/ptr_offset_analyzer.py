@@ -290,10 +290,12 @@ class PtrOffsetAnalyzer:
             cmd,
             cwd=project,
             timeout_s=self._timeout_s,
-            env=self._testinfra_env(toolchain=toolchain, log=log),
+            env=self._testinfra_env(project, toolchain=toolchain, log=log),
         )
 
-    def _testinfra_env(self, *, toolchain: str, log: Path) -> dict[str, str]:
+    def _testinfra_env(
+        self, project: Path, *, toolchain: str, log: Path
+    ) -> dict[str, str]:
         """Environment passed to testinfra with wrapper, logger and runtime settings."""
         runtime = self._root / "runtime" / "target" / "release"
         env = dict(os.environ)
@@ -307,6 +309,9 @@ class PtrOffsetAnalyzer:
             f"--extern runtime_logger={runtime / 'libruntime.rlib'} "
             f"-C instrument-coverage"
         )
+        profdata_dir = project.resolve() / "target" / "profdata"
+        profdata_dir.mkdir(parents=True, exist_ok=True)
+        env["LLVM_PROFILE_FILE"] = str(profdata_dir / "%m_%p.profraw")
         return env
 
     def _keep(self, exercise: CommandResult, *, log: Path) -> None:
@@ -351,6 +356,7 @@ class PtrOffsetAnalyzer:
         `RUSTUP_TOOLCHAIN` sets the toolchain for the compiler and wrapper.
         `CARGO_TARGET_DIR` isolates instrumented build artifacts under
         `project/target/instrumented`.
+        `LLVM_PROFILE_FILE` isolates coverage profraw files under target profdata.
         """
         runtime = self._root / "runtime" / "target" / "release"
         env = dict(os.environ)
@@ -366,6 +372,9 @@ class PtrOffsetAnalyzer:
             )
             if target_dir is not None:
                 env["CARGO_TARGET_DIR"] = str(target_dir)
+                profdata_dir = target_dir / "profdata"
+                profdata_dir.mkdir(parents=True, exist_ok=True)
+                env["LLVM_PROFILE_FILE"] = str(profdata_dir / "%m_%p.profraw")
         if log is not None:
             env["ANALYZER_LOG_FILE"] = str(log)
         return env
