@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from dr_agent.command import run_command
@@ -22,6 +23,28 @@ class WorkspaceError(RuntimeError):
     """The output destination is unusable."""
 
 
+def _copy_ignore(excluded: tuple[str, ...]) -> Callable[[str, list[str]], set[str]]:
+    pattern_ignore = shutil.ignore_patterns(*excluded)
+
+    def _ignore(directory: str, names: list[str]) -> set[str]:
+        ignored = set(pattern_ignore(directory, names))
+        dir_path = Path(directory).resolve()
+        for name in names:
+            p = Path(directory) / name
+            if p.is_symlink():
+                try:
+                    target_resolved = p.resolve()
+                    if target_resolved == dir_path or dir_path.is_relative_to(
+                        target_resolved
+                    ):
+                        ignored.add(name)
+                except Exception:
+                    pass
+        return ignored
+
+    return _ignore
+
+
 def stage_copy(source: Path, destination: Path, *, keep_history: bool = False) -> None:
     """Copy a project tree, materialising symlinks and dropping build output.
 
@@ -35,7 +58,7 @@ def stage_copy(source: Path, destination: Path, *, keep_history: bool = False) -
         source,
         destination,
         symlinks=False,
-        ignore=shutil.ignore_patterns(*excluded),
+        ignore=_copy_ignore(excluded),
         dirs_exist_ok=True,
     )
     if keep_history:
@@ -106,7 +129,7 @@ def deliver(workspace: Path, destination: Path) -> Path:
         workspace,
         destination,
         symlinks=False,
-        ignore=shutil.ignore_patterns("target"),
+        ignore=_copy_ignore(("target",)),
         dirs_exist_ok=True,
     )
     logger.info("delivered the repaired project to %s", destination)

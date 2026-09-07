@@ -69,6 +69,26 @@ class TestPrepareWorkspace:
         assert not copied.is_symlink()
         assert copied.read_text() == "// real\n"
 
+    def test_circular_symlinks_are_ignored(self, source: Path, tmp_path: Path) -> None:
+        """Circular symlinks (e.g. translated_rust -> .) must not cause recursion."""
+        (source / "translated_rust").symlink_to(".")
+        (source / "self_link").symlink_to(source)
+
+        workspace = prepare_workspace(source, tmp_path / "out")
+        assert not (workspace / "translated_rust").exists()
+        assert not (workspace / "self_link").exists()
+
+    def test_legitimate_directories_are_copied(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        """Legitimate directories (including named translated_rust) are preserved."""
+        legit_dir = source / "translated_rust"
+        legit_dir.mkdir()
+        (legit_dir / "data.txt").write_text("hello\n")
+
+        workspace = prepare_workspace(source, tmp_path / "out")
+        assert (workspace / "translated_rust" / "data.txt").read_text() == "hello\n"
+
     def test_rejects_a_non_empty_destination(
         self, source: Path, tmp_path: Path
     ) -> None:
