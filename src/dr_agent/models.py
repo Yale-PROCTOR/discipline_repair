@@ -225,9 +225,22 @@ class AgentMetrics(BaseModel):
     total_tokens: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    peak_context_tokens: int = 0
+    cached_read_tokens: int = 0
+    cached_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    agent_steps_count: int = 0
+    compaction_invoked: bool = False
     cost_usd: float = 0.0
     tool_calls_count: int = 0
     tool_calls_breakdown: dict[str, int] = Field(default_factory=dict)
+    tool_errors_count: int = 0
+    tool_time_s: float = 0.0
+    llm_time_s: float = 0.0
+    files_modified: list[str] = Field(default_factory=list)
+    duration_s: float = 0.0
+    agent_process_success: bool = True
+    error_message: str = ""
 
 
 class AgentRun(BaseModel):
@@ -336,11 +349,27 @@ class RunResult(BaseModel):
             if it.agent:
                 for k, v in it.agent.metrics.tool_calls_breakdown.items():
                     breakdown[k] = breakdown.get(k, 0) + v
+        total_cached_read = sum(
+            it.agent.metrics.cached_read_tokens for it in self.iterations if it.agent
+        )
+        total_cached_write = sum(
+            it.agent.metrics.cached_write_tokens for it in self.iterations if it.agent
+        )
+        total_reasoning = sum(
+            it.agent.metrics.reasoning_tokens for it in self.iterations if it.agent
+        )
+        total_steps = sum(
+            it.agent.metrics.agent_steps_count for it in self.iterations if it.agent
+        )
         total_duration = sum(it.agent.duration_s for it in self.iterations if it.agent)
         return {
             "total_tokens": total_tok,
             "input_tokens": total_in,
             "output_tokens": total_out,
+            "cached_read_tokens": total_cached_read,
+            "cached_write_tokens": total_cached_write,
+            "reasoning_tokens": total_reasoning,
+            "agent_steps_count": total_steps,
             "cost_usd": total_cost,
             "tool_calls_count": total_calls,
             "tool_calls_breakdown": breakdown,
