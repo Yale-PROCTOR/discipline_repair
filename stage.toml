@@ -17,7 +17,7 @@ rule_set     = false
 
 # Documentation only; the stage validates its own config and ignores keys it does not know.
 [config]
-agent = { type = "string", default = "opencode", doc = "coding agent binary to drive: claude-code, opencode, or fake" }
+agent = { type = "string", default = "opencode", doc = "coding agent binary to drive: opencode, claude-code, antigravity, or fake" }
 model = { type = "string", default = "", doc = "pin the agent to this model; its own default when unset" }
 max_attempts_per_target = { type = "integer", default = 2, doc = "failures tolerated on one target before it is abandoned" }
 replay = { type = "array", default = [], doc = "testing: replay recorded instrumentation reports instead of running the analyzer" }

@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from dr_agent.agents.claude import (
+    _CLAUDE_ALLOWED_TOOLS,
+    ClaudeCodeAgent,
+)
+from dr_agent.command import CommandResult
+
+
+@pytest.fixture
+def argv(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    seen: list[list[str]] = []
+
+    def fake_run(argv, **_):  # noqa: ANN001, ANN003 - test double
+        seen.append(list(argv))
+        return CommandResult(argv=tuple(argv), exit_code=0)
+
+    monkeypatch.setattr("dr_agent.command.run_command", fake_run)
+    return seen
+
+
+def test_claude_code_agent_build_command_default_model(tmp_path: Path) -> None:
+    agent = ClaudeCodeAgent(binary="claude")
+    prompt_file = tmp_path / ".agent_prompt.md"
+    cmd = agent.build_command(tmp_path, prompt_file)
+    assert cmd == [
+        "claude",
+        "-p",
+        f"@{prompt_file.name}",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "dontAsk",
+        "--allowed-tools",
+        _CLAUDE_ALLOWED_TOOLS,
+        "--add-dir",
+        "/tmp",
+    ]
+
+
+def test_claude_code_agent_build_command_custom_model(tmp_path: Path) -> None:
+    agent = ClaudeCodeAgent(
+        binary="claude",
+        model="claude-3-7-sonnet",
+        extra_args=["--verbose"],
+    )
+    prompt_file = tmp_path / ".agent_prompt.md"
+    cmd = agent.build_command(tmp_path, prompt_file)
+    assert cmd == [
+        "claude",
+        "-p",
+        f"@{prompt_file.name}",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "dontAsk",
+        "--allowed-tools",
+        _CLAUDE_ALLOWED_TOOLS,
+        "--add-dir",
+        "/tmp",
+        "--model",
+        "claude-3-7-sonnet",
+        "--verbose",
+    ]
+
+
+def test_claude_code_model_override_passed_through(
+    argv: list[list[str]], tmp_path: Path
+) -> None:
+    ClaudeCodeAgent(model="claude-opus-4-8").run("hi", tmp_path, 1.0)
+    assert "--model" in argv[0]
+    assert "claude-opus-4-8" in argv[0]
+
+
+def test_claude_trajectory_parser() -> None:
+    sample_claude = (
+        '{"type":"system","subtype":"init","cwd":"/tmp"}\n'
+        '{"type":"assistant","message":{"content":['
+        '{"type":"text","text":"Creating runner harness..."},'
+        '{"type":"tool_use","name":"Write","input":{'
+        '"file_path":"runner/src/main.rs","content":"fn main() {}"}}'
+        "]}}\n"
+        '{"type":"user","message":{"content":['
+        '{"type":"tool_result","content":"File written","is_error":false}'
+        "]}}\n"
+        '{"type":"assistant","message":{"content":['
+        '{"type":"tool_use","name":"Bash","input":{"command":"cargo test"}}'
+        "]}}\n"
+        '{"type":"user","message":{"content":['
+        '{"type":"tool_result","content":"error: test failed","is_error":true}'
+        "]}}\n"
+        '{"type":"result","subtype":"success","total_cost_usd":0.045,"usage":{'
+        '"input_tokens":500,"output_tokens":120,"cache_read_input_tokens":2000,'
+        '"cache_creation_input_tokens":300,'
+        '"output_tokens_details":{"thinking_tokens":25}}}\n'
+    )
+
+    rendered, metrics = ClaudeCodeAgent.parse_claude_trajectory(sample_claude)
+    assert "[Tool Call: Write]" in rendered
+    assert "runner/src/main.rs" in rendered
+    assert "[Tool Call: Bash]" in rendered
+    assert "Output:\nerror: test failed" in rendered
+    assert "Claude Trajectory Summary:" in rendered
+
+    assert metrics.agent_steps_count == 2
+    assert metrics.tool_calls_count == 2
+    assert metrics.tool_calls_breakdown == {"Write": 1, "Bash": 1}
+    assert metrics.tool_errors_count == 1
+    assert metrics.files_modified == ["runner/src/main.rs"]
+    assert metrics.cost_usd == 0.045
+    assert metrics.input_tokens == 500
+    assert metrics.output_tokens == 120
+    assert metrics.cached_read_tokens == 2000
+    assert metrics.cached_write_tokens == 300
+    assert metrics.reasoning_tokens == 25
+    assert metrics.total_tokens == 500 + 120 + 2000 + 300
+    assert metrics.peak_context_tokens == 2500
+
+    summary = ClaudeCodeAgent.summarise_claude_events(sample_claude)
+    assert "2 tool call(s): Write, Bash" in summary
+    assert "$0.0450" in summary
