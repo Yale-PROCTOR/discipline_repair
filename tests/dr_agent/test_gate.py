@@ -9,10 +9,10 @@ from dr_agent.gate import evaluate
 from dr_agent.models import (
     BuildResult,
     InstrumentationReport,
-    Occurrence,
     TestOutcome,
     TestResult,
 )
+from dr_agent.tools import Occurrence
 
 OK_BUILD = BuildResult(ok=True, exit_code=0)
 BROKEN_BUILD = BuildResult(ok=False, exit_code=101, output="error[E0308]")

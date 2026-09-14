@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from dr_agent.models import RepairTarget
+from dr_agent.tools import DisciplineTool, PtrOffsetOccurrence, PtrOffsetTool, Span
+
+
+class DummyInstrumentation:
+    name = "dummy-ptr"
+
+    def report(self, project: Path):
+        raise NotImplementedError
+
+
+def test_ptr_offset_occurrence_requires_value() -> None:
+    with pytest.raises(ValueError, match="value"):
+        PtrOffsetOccurrence.model_validate({"file": "src/lib.rs", "span": 1})
+
+    occ = PtrOffsetOccurrence(
+        file=Path("src/lib.rs"), span=Span(line=81, column=12), value=-558
+    )
+    assert occ.value == -558
+    assert occ.describe() == "line=81,column=12 -- offset value `-558`"
+
+
+def test_ptr_offset_tool_conforms_to_protocol() -> None:
+    tool: DisciplineTool = PtrOffsetTool(DummyInstrumentation())
+    assert tool.name == "ptr-offset"
+    assert "Negative pointer offsets" in tool.instructions
+
+
+def test_ptr_offset_tool_scaffolding(tmp_path: Path) -> None:
+    tool = PtrOffsetTool(DummyInstrumentation())
+    tool.scaffold_workspace(tmp_path, repo_root=tmp_path / "repo")
+
+    script = tmp_path / ".scripts" / "check_offsets.sh"
+    assert script.exists()
+    assert os.access(script, os.X_OK)
+    content = script.read_text()
+    assert "ptr-offset-analyzer" in content
+
+
+def test_ptr_offset_tool_verification_command() -> None:
+    tool = PtrOffsetTool(DummyInstrumentation())
+
+    target_with_fn = RepairTarget(
+        file=Path("src/lib.rs"),
+        function="dequantize",
+        occurrences=(),
+    )
+    assert (
+        tool.verification_command(target_with_fn)
+        == ".scripts/check_offsets.sh --function dequantize"
+    )
+
+    target_without_fn = RepairTarget(
+        file=Path("src/lib.rs"),
+        function=None,
+        occurrences=(),
+    )
+    assert tool.verification_command(target_without_fn) == ".scripts/check_offsets.sh"

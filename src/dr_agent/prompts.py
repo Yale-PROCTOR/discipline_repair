@@ -102,7 +102,7 @@ def _render_target(target: RepairTarget, workspace: Path) -> str:
         ]
     )
     for occurrence in target.occurrences:
-        detail = f"- {occurrence.span.identity()} -- offset value `{occurrence.value}`"
+        detail = f"- {occurrence.describe()}"
         if occurrence.extra:
             extras = ", ".join(
                 f"{k}={v!r}" for k, v in sorted(occurrence.extra.items())

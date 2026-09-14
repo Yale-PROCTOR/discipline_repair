@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dr_agent.models import InstrumentationReport, Occurrence
+from dr_agent.models import InstrumentationReport
 from dr_agent.targets import build_targets, group_occurrences, select_target
+from dr_agent.tools import Occurrence
 
 
 def occurrence(

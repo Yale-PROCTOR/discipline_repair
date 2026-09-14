@@ -1,0 +1,90 @@
+"""Discipline tool implementation for negative pointer offsets."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, override
+
+from dr_agent.tools.base import DisciplineTool, Occurrence
+
+if TYPE_CHECKING:
+    from dr_agent.ports import Instrumentation
+
+_PTR_OFFSET_INSTRUCTIONS = """\
+# Negative pointer offsets
+
+C allows pointer arithmetic with negative offsets. Rust slices require non-negative
+indices, so code that walks a pointer backwards cannot be converted to safe slice
+indexing as written, and a naive conversion introduces runtime panics.
+
+The repair is to stop moving a raw pointer and instead keep the original base
+pointer fixed while tracking the current position as a separate integer offset.
+Every access then computes a non-negative index relative to that base.
+
+Note that an offset argument may be negative even when the resulting pointer never
+precedes the base -- a cursor that alternately advances and retreats while drifting
+forward overall is the common case. Such code is still in scope: the negative
+*offset* is what blocks the conversion, regardless of where the pointer ends up.
+
+## Constraints
+
+- Work only inside the workspace named below. A copy of this project may exist
+  elsewhere on the machine; it is not yours to read or change.
+- Preserve observable behaviour exactly. The test suite must still pass.
+- Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
+  function. This crate is a library and its public API is fixed.
+- Keep the change scoped to the target function. Do not restructure unrelated code,
+  reformat the file, or 'improve' anything you were not asked about.
+- If the base pointer is not reachable from inside the target function -- for
+  instance it is only known to the caller -- stop and say so rather than inventing
+  a wrapper. That case is handled elsewhere.
+"""
+
+
+class PtrOffsetOccurrence(Occurrence):
+    """Negative pointer offset occurrence observed at runtime."""
+
+    value: int
+
+    @override
+    def describe(self) -> str:
+        return f"{self.span.identity()} -- offset value `{self.value}`"
+
+
+class PtrOffsetTool(DisciplineTool):
+    """Discipline tool for negative pointer offsets."""
+
+    name = "ptr-offset"
+    instructions = _PTR_OFFSET_INSTRUCTIONS
+
+    def __init__(self, instrumentation: Instrumentation) -> None:
+        self.instrumentation = instrumentation
+
+    @override
+    def scaffold_workspace(
+        self, workspace: Path, *, repo_root: Path | None = None
+    ) -> None:
+        if repo_root is None:
+            repo_root = Path(__file__).resolve().parent.parent.parent.parent
+        scripts_dir = workspace / ".scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        script_path = scripts_dir / "check_offsets.sh"
+        content = f"""\
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
+PROJECT_DIR="$(realpath "$SCRIPT_DIR/..")"
+DR_AGENT_REPO="{repo_root}"
+
+exec uv run --directory "$DR_AGENT_REPO" \\
+    ptr-offset-analyzer --rust-project "$PROJECT_DIR" "$@"
+"""
+        script_path.write_text(content, encoding="utf-8")
+        script_path.chmod(0o755)
+
+    @override
+    def verification_command(self, target: Any) -> str | None:
+        cmd = ".scripts/check_offsets.sh"
+        if getattr(target, "function", None):
+            cmd += f" --function {target.function}"
+        return cmd

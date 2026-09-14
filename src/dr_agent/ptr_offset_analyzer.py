@@ -18,14 +18,10 @@ from typing import Any, NamedTuple
 from dr_agent.artifacts import setup_logging
 from dr_agent.command import CommandResult, run_command
 from dr_agent.instrument import InstrumentationError
-from dr_agent.models import (
-    InstrumentationReport,
-    Occurrence,
-    Span,
-    normalise_path,
-)
+from dr_agent.models import InstrumentationReport
 from dr_agent.targets import build_targets
 from dr_agent.testrunner import default_testinfra_root
+from dr_agent.tools import PtrOffsetOccurrence, Span, normalise_path
 
 logger = logging.getLogger(__name__)
 
@@ -152,12 +148,12 @@ def build_report(
         hits[site] += 1
 
     ordinals: Counter[tuple[str, str | None, int]] = Counter()
-    occurrences: list[Occurrence] = []
+    occurrences: list[PtrOffsetOccurrence] = []
     for site in sorted(first):
         record = first[site]
         group = (record.file, record.function, record.column)
         occurrences.append(
-            Occurrence(
+            PtrOffsetOccurrence(
                 file=Path(record.file),
                 span=Span(line=record.line, column=record.column),
                 value=record.value,
@@ -432,8 +428,11 @@ def format_report(report: InstrumentationReport, *, function: str | None = None)
             loc = (
                 f"Line {span.line}, Col {span.column}" if span.line else span.identity()
             )
+            val = (
+                f" | value: {occ.value}" if isinstance(occ, PtrOffsetOccurrence) else ""
+            )
             hits = f" | hits: {occ.extra['hits']}" if "hits" in occ.extra else ""
-            lines.append(f"  - {loc} | value: {occ.value}{hits}")
+            lines.append(f"  - {loc}{val}{hits}")
         lines.append("")
     return "\n".join(lines).strip()
 

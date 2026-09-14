@@ -22,11 +22,11 @@ from dr_agent.loop import run_repair
 from dr_agent.models import (
     BuildResult,
     InstrumentationReport,
-    Occurrence,
     TestOutcome,
     TestResult,
 )
 from dr_agent.testrunner import ScriptedTestRunner
+from dr_agent.tools import Occurrence
 
 PASSING = [TestResult(outcome=TestOutcome.PASSED)]
 FAILING = [TestResult(outcome=TestOutcome.FAILED, detail="vector 2 mismatch")]

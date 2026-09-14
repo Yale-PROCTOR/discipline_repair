@@ -96,8 +96,8 @@ def write_check_offsets_script(
     content = f"""\
 #!/usr/bin/env bash
 set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
-PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+SCRIPT_DIR="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
+PROJECT_DIR="$(realpath "$SCRIPT_DIR/..")"
 DR_AGENT_REPO="{repo_root}"
 
 exec uv run --directory "$DR_AGENT_REPO" \\

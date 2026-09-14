@@ -11,7 +11,8 @@ from dr_agent.instrument import (
     load_report,
     parse_report,
 )
-from dr_agent.models import InstrumentationReport, Occurrence
+from dr_agent.models import InstrumentationReport
+from dr_agent.tools import Occurrence
 
 ENTRY = {"file": "src/lib.rs", "span": 81, "value": -558}
 

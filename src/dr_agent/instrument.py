@@ -6,7 +6,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from dr_agent.models import InstrumentationReport, Occurrence
+from dr_agent.models import InstrumentationReport
+from dr_agent.tools import Occurrence
 
 logger = logging.getLogger(__name__)
 

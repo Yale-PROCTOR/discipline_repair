@@ -5,12 +5,8 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable
 
-from dr_agent.models import (
-    InstrumentationReport,
-    Occurrence,
-    RepairTarget,
-    normalise_path,
-)
+from dr_agent.models import InstrumentationReport, RepairTarget
+from dr_agent.tools import Occurrence, normalise_path
 
 
 def _occurrence_order(occurrence: Occurrence) -> tuple[int, int, int, str]:

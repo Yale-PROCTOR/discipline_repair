@@ -8,13 +8,12 @@ from dr_agent.models import (
     BuildResult,
     GateDecision,
     GateVerdict,
-    Occurrence,
     RepairTarget,
-    Span,
     TestOutcome,
     TestResult,
 )
 from dr_agent.prompts import render_repair_prompt
+from dr_agent.tools import PtrOffsetOccurrence, Span
 
 
 def test_render_prompt_basic(tmp_path: Path) -> None:
@@ -22,7 +21,7 @@ def test_render_prompt_basic(tmp_path: Path) -> None:
         file=Path("src/lib.rs"),
         function="cp_block",
         occurrences=(
-            Occurrence(
+            PtrOffsetOccurrence(
                 file=Path("src/lib.rs"),
                 span=Span(line=494, column=27),
                 value=-1,
@@ -49,7 +48,7 @@ def test_render_prompt_with_verification_scripts(tmp_path: Path) -> None:
         file=Path("src/lib.rs"),
         function="cp_block",
         occurrences=(
-            Occurrence(
+            PtrOffsetOccurrence(
                 file=Path("src/lib.rs"),
                 span=Span(line=494, column=27),
                 value=-1,
@@ -68,7 +67,7 @@ def test_render_prompt_with_rejection_feedback(tmp_path: Path) -> None:
         file=Path("src/lib.rs"),
         function="cp_block",
         occurrences=(
-            Occurrence(
+            PtrOffsetOccurrence(
                 file=Path("src/lib.rs"),
                 span=Span(line=494, column=27),
                 value=-1,
