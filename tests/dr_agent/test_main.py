@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from dr_agent import cargo
+from dr_agent import project as project_ops
 from dr_agent.artifacts import LOG_NAME
 from dr_agent.config import ARTIFACTS_DIRNAME, OUT_DIRNAME, WORK_DIRNAME, layout
 from dr_agent.envelope import StageOutput
@@ -118,9 +119,23 @@ class TestLayout:
         for name in (LOG_NAME, "config.json", "report.json", OUTPUT_NAME):
             assert (run.artifacts / name).exists(), name
 
-    def test_scratch_lands_under_work(self, run: Run) -> None:
-        run.invoke(CLEAN)
-        assert list(run.work.glob("dr-workspace-*"))
+    def test_scratch_lands_under_work_and_cleans_up(self, run: Run) -> None:
+        observed: list[Path] = []
+        original_prepare = project_ops.prepare_workspace
+
+        def spy_prepare(
+            source: Path, destination: Path, *, repo_root: Path | None = None
+        ) -> Path:
+            observed.append(destination)
+            return original_prepare(source, destination, repo_root=repo_root)
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(project_ops, "prepare_workspace", spy_prepare)
+            run.invoke(CLEAN)
+
+        assert len(observed) == 1
+        assert observed[0].is_relative_to(run.work)
+        assert not list(run.work.glob("dr-workspace-*"))
 
     def test_nothing_of_ours_is_in_the_deliverable(self, run: Run) -> None:
         """The project is what gets handed on; our bookkeeping is not part of it."""

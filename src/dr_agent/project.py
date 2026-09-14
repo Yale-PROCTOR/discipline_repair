@@ -123,7 +123,7 @@ def prepare_workspace(
 
 
 def deliver(workspace: Path, destination: Path) -> Path:
-    """Copy the finished project out of the workspace, leaving build output behind."""
+    """Deliver the finished project to destination and remove the working copy."""
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copytree(
         workspace,
@@ -132,6 +132,7 @@ def deliver(workspace: Path, destination: Path) -> Path:
         ignore=_copy_ignore(("target",)),
         dirs_exist_ok=True,
     )
+    shutil.rmtree(workspace)
     logger.info("delivered the repaired project to %s", destination)
     return destination
 

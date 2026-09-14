@@ -114,6 +114,14 @@ class TestDeliver:
 
         out = deliver(workspace, tmp_path / "out")
         assert (out / "src" / "lib.rs").read_text() == "// repaired\n"
+        assert not workspace.exists()
+
+    def test_working_copy_is_removed_after_delivery(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(source, tmp_path / "staging")
+        deliver(workspace, tmp_path / "out")
+        assert not workspace.exists()
 
     def test_build_output_is_left_behind(self, source: Path, tmp_path: Path) -> None:
         workspace = prepare_workspace(source, tmp_path / "staging")

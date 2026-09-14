@@ -70,15 +70,15 @@ def run_repair(
 def _staging(config: RunConfig) -> Iterator[Path]:
     """A directory to work in, outside both the input and the output.
 
-    A caller-supplied `workdir` is scratch space someone else owns -- the pipeline
-    pre-creates it -- so we take a fresh directory inside it and leave it behind.
+    Scratch lives in `config.workdir` when supplied, or in a fresh temporary
+    directory, and is cleaned up on exit.
     """
     if config.workdir is not None:
         config.workdir.mkdir(parents=True, exist_ok=True)
-        yield Path(tempfile.mkdtemp(prefix="dr-workspace-", dir=config.workdir))
-        return
+        staging = Path(tempfile.mkdtemp(prefix="dr-workspace-", dir=config.workdir))
+    else:
+        staging = Path(tempfile.mkdtemp(prefix="dr-workspace-"))
 
-    staging = Path(tempfile.mkdtemp(prefix="dr-workspace-"))
     try:
         yield staging
     finally:

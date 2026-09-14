@@ -301,19 +301,33 @@ class TestStaging:
                 tests=ScriptedTestRunner(PASSING),
             )
 
-    def test_a_given_workdir_holds_the_staging_copy(
+    def test_a_given_workdir_holds_scratch_and_cleans_up(
         self, config: RunConfig, tmp_path: Path
     ) -> None:
-        """Scratch belongs in the workdir a caller provides, never in the output."""
+        """Scratch belongs in the workdir a caller provides and is cleaned
+        up on completion.
+        """
         workdir = tmp_path / "work"
-        run_repair(
-            config.model_copy(update={"workdir": workdir}),
-            instrumentation=ReplayInstrumentation([report(81), report()]),
-            agent=FakeAgentBinary(edits("// repaired\n")),
-            tests=ScriptedTestRunner(PASSING),
-        )
-        staged = list(workdir.glob("dr-workspace-*/project"))
-        assert len(staged) == 1
+        observed: list[Path] = []
+        original_prepare = project_ops.prepare_workspace
+
+        def spy_prepare(
+            source: Path, destination: Path, *, repo_root: Path | None = None
+        ) -> Path:
+            observed.append(destination)
+            return original_prepare(source, destination, repo_root=repo_root)
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(project_ops, "prepare_workspace", spy_prepare)
+            run_repair(
+                config.model_copy(update={"workdir": workdir}),
+                instrumentation=ReplayInstrumentation([report(81), report()]),
+                agent=FakeAgentBinary(edits("// repaired\n")),
+                tests=ScriptedTestRunner(PASSING),
+            )
+        assert len(observed) == 1
+        assert observed[0].is_relative_to(workdir)
+        assert not list(workdir.glob("dr-workspace-*"))
         assert not (config.output / "dr-workspace").exists()
 
     def test_a_workdir_is_left_behind_for_inspection(

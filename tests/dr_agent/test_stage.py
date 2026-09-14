@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from dr_agent import cargo
+from dr_agent import project as project_ops
 from dr_agent.artifacts import LOG_NAME
 from dr_agent.envelope import StageOutput
 from dr_agent.models import BuildResult
@@ -174,10 +175,26 @@ class TestPlacement:
         assert logs == (LOG_NAME,)
         assert (envelope.artifacts / logs[0]).exists()
 
-    def test_scratch_goes_to_the_framework_workdir(self, envelope: Envelope) -> None:
-        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
-        envelope.run()
-        assert list(envelope.workdir.glob("dr-workspace-*"))
+    def test_scratch_goes_to_the_framework_workdir_and_cleans_up(
+        self, envelope: Envelope
+    ) -> None:
+        observed: list[Path] = []
+        original_prepare = project_ops.prepare_workspace
+
+        def spy_prepare(
+            source: Path, destination: Path, *, repo_root: Path | None = None
+        ) -> Path:
+            observed.append(destination)
+            return original_prepare(source, destination, repo_root=repo_root)
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(project_ops, "prepare_workspace", spy_prepare)
+            envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+            envelope.run()
+
+        assert len(observed) == 1
+        assert observed[0].is_relative_to(envelope.workdir)
+        assert not list(envelope.workdir.glob("dr-workspace-*"))
 
     def test_evidence_falls_back_beside_the_output(self, envelope: Envelope) -> None:
         """artifacts_dir is optional in the envelope, so we need somewhere to go."""
