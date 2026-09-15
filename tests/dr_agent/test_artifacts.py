@@ -8,6 +8,7 @@ import traceback
 from pathlib import Path
 
 from dr_agent.artifacts import (
+    LOG_NAME,
     RunArtifacts,
     iteration_slug,
     redirect_streams,
@@ -24,7 +25,7 @@ class TestRedirect:
     """
 
     def test_every_kind_of_write_lands_in_the_file(self, tmp_path: Path) -> None:
-        log = tmp_path / "log.err"
+        log = tmp_path / LOG_NAME
         with redirect_streams(log):
             print("through stdout")
             print("through stderr", file=sys.stderr)
@@ -41,7 +42,7 @@ class TestRedirect:
         A handler constructed beforehand holds the stream stdout had then, which
         the redirect cannot reach if it is not descriptor-backed.
         """
-        log = tmp_path / "log.err"
+        log = tmp_path / LOG_NAME
         probe = logging.getLogger("dr_agent.probe")
         probe.setLevel(logging.DEBUG)
         with redirect_streams(log):
@@ -55,7 +56,7 @@ class TestRedirect:
         assert "a detail worth keeping" in log.read_text()
 
     def test_setup_logging_configures_formatter_and_level(self, tmp_path: Path) -> None:
-        log = tmp_path / "log.err"
+        log = tmp_path / LOG_NAME
         probe = logging.getLogger("dr_agent.test_setup")
         with redirect_streams(log):
             setup_logging(level=logging.DEBUG)
@@ -67,7 +68,7 @@ class TestRedirect:
 
     def test_a_traceback_is_kept(self, tmp_path: Path) -> None:
         """Tracebacks go to stderr without passing through logging."""
-        log = tmp_path / "log.err"
+        log = tmp_path / LOG_NAME
         with redirect_streams(log):
             try:
                 raise RuntimeError("the failure worth keeping")
@@ -77,7 +78,7 @@ class TestRedirect:
         assert "the failure worth keeping" in log.read_text()
 
     def test_the_streams_come_back(self, tmp_path: Path) -> None:
-        log = tmp_path / "log.err"
+        log = tmp_path / LOG_NAME
         with redirect_streams(log):
             print("during the run")
         print("after the run")
@@ -88,7 +89,7 @@ class TestRedirect:
         assert "after the run" not in text
 
     def test_a_second_run_does_not_lose_the_first(self, tmp_path: Path) -> None:
-        log = tmp_path / "log.err"
+        log = tmp_path / LOG_NAME
         with redirect_streams(log):
             print("first run")
         with redirect_streams(log):
@@ -103,6 +104,10 @@ class TestPaths:
         assert artifacts.write("iterations/01-a/prompt.md", "hello").read_text() == (
             "hello"
         )
+
+    def test_log_path(self, tmp_path: Path) -> None:
+        artifacts = RunArtifacts(tmp_path / "run")
+        assert artifacts.log == tmp_path / "run" / "dr-agent.log"
 
     def test_a_model_is_written_as_readable_json(self, tmp_path: Path) -> None:
         config = RunConfig(rust_project=Path("in"), output=Path("out"))

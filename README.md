@@ -36,10 +36,10 @@ driver, e.g. the orchestrator or a custom script.
 
 They differ only in how the configuration arrives.
 
-**`main`** -- flags, for local development:
+**`dr-agent`** -- flags, for local development:
 
 ```bash
-uv run main --rust-project <project> --run-dir <directory> --agent opencode
+uv run dr-agent --rust-project <project> --run-dir <directory> --agent opencode
 ```
 
 **`dr-stage`** -- the proctor stage contract, for the orchestrator. `stage.toml` declares
@@ -92,7 +92,7 @@ lays out a stage, so nothing of ours ends up inside the project being handed on:
     rust/              the repaired project -- the deliverable, and only that
     artifacts/
       stage_output.json  status, metrics, error
-      log.err            every stream the process writes
+      dr-agent.log       every stream the process writes
       config.json        the configuration this run used
       baseline.json      the first instrumentation report
       report.json        the outcome in full

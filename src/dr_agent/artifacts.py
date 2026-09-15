@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-LOG_NAME = "log.err"
+LOG_NAME = "dr-agent.log"
 DEFAULT_LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9]+")

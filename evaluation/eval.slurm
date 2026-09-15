@@ -42,7 +42,7 @@ for project_dir in "${project_dirs[@]}"; do
     # The destination has to be empty
     rm -rf "${run_dir}"
 
-    uv run main \
+    uv run dr-agent \
         --rust-project "${project_dir}" \
         --run-dir "${run_dir}" \
         --agent "${agent}" \
