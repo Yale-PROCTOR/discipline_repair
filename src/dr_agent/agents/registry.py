@@ -4,10 +4,10 @@ from collections.abc import Callable
 from typing import Any
 
 from dr_agent.agents.antigravity import AntigravityAgent
+from dr_agent.agents.base import AgentBinary
 from dr_agent.agents.claude import ClaudeCodeAgent
 from dr_agent.agents.fake import FakeAgentBinary
 from dr_agent.agents.opencode import OpenCodeAgent
-from dr_agent.ports import AgentBinary
 
 
 def claude_code(model: str | None = None, **kwargs: Any) -> ClaudeCodeAgent:

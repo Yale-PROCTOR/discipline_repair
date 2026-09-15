@@ -8,7 +8,17 @@ from typing import TYPE_CHECKING, Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if TYPE_CHECKING:
-    from dr_agent.ports import Instrumentation
+    from dr_agent.models import InstrumentationReport
+
+
+class Instrumentation(Protocol):
+    """Instruments a project, exercises it, and reports concrete violation sites."""
+
+    name: str
+
+    def report(self, project: Path) -> InstrumentationReport:
+        """Run instrumentation over `project` and return what it observed."""
+        ...
 
 
 def normalise_path(value: Path | str) -> str:
@@ -106,11 +116,14 @@ class Occurrence(BaseModel):
 
 
 class DisciplineTool(Protocol):
-    """Encapsulates tool-specific instrumentation, doctrine, and scaffolding."""
+    """Encapsulates tool-specific instrumentation, instructions, and scaffolding."""
 
     name: str
-    instrumentation: Instrumentation
     instructions: str
+
+    def report(self, project: Path) -> InstrumentationReport:
+        """Run analysis over `project` and return what was observed."""
+        ...
 
     def scaffold_workspace(
         self, workspace: Path, *, repo_root: Path | None = None

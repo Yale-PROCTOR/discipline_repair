@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, override
+from typing import Any, Protocol, override
 
 from pydantic import BaseModel, ConfigDict
 
@@ -29,6 +29,16 @@ def _describe_command(cmd: Sequence[str], max_len: int = 80) -> str:
         else:
             parts.append(arg)
     return " ".join(parts)
+
+
+class AgentBinary(Protocol):
+    """A coding agent binary driven non-interactively."""
+
+    name: str
+
+    def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
+        """Invoke the agent against `workspace` and return the completed run."""
+        ...
 
 
 class AgentExecutionResult(BaseModel):

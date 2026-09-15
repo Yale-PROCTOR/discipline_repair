@@ -18,9 +18,9 @@ from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput, UsageS
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
-from dr_agent.ports import Instrumentation, TestRunner
 from dr_agent.ptr_offset_analyzer import PtrOffsetAnalyzer
-from dr_agent.testrunner import NullTestRunner, TestinfraRunner
+from dr_agent.testrunner import NullTestRunner, TestinfraRunner, TestRunner
+from dr_agent.tools import DisciplineTool, Instrumentation, PtrOffsetTool
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
 
     result = run_repair(
         config,
-        instrumentation=instrumentation_for(config, artifacts),
+        tools=active_tools_for(config, artifacts),
         agent=agents.get_agent(config.agent_binary, config.agent_model),
         tests=test_runner_for(config),
         artifacts=artifacts,
@@ -66,6 +66,25 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
     artifacts.write_model("report.json", result)
     _report(result)
     return result
+
+
+def active_tools_for(
+    config: RunConfig, artifacts: RunArtifacts
+) -> tuple[DisciplineTool, ...]:
+    """Return the sequential suite of discipline repair tools active for the run."""
+    if config.replay:
+        instrumentation: Instrumentation = ReplayInstrumentation.from_files(
+            config.replay
+        )
+    else:
+        instrumentation = PtrOffsetAnalyzer(
+            config.analyzer_root,
+            testinfra_root=config.testinfra_root,
+            test_package=config.test_package,
+            timeout_s=config.instrument_timeout_s,
+            artifacts=artifacts.path("instrument"),
+        )
+    return (PtrOffsetTool(instrumentation),)
 
 
 def test_runner_for(config: RunConfig) -> TestRunner:
@@ -81,19 +100,6 @@ def test_runner_for(config: RunConfig) -> TestRunner:
 def evidence_dir(config: RunConfig) -> Path:
     """Where the run writes what explains it, never inside the delivered project."""
     return config.artifacts_dir or config.output.parent / "artifacts"
-
-
-def instrumentation_for(config: RunConfig, artifacts: RunArtifacts) -> Instrumentation:
-    if config.replay:
-        return ReplayInstrumentation.from_files(config.replay)
-
-    return PtrOffsetAnalyzer(
-        config.analyzer_root,
-        testinfra_root=config.testinfra_root,
-        test_package=config.test_package,
-        timeout_s=config.instrument_timeout_s,
-        artifacts=artifacts.path("instrument"),
-    )
 
 
 def failure(stage_id: str, error: str) -> StageOutput:

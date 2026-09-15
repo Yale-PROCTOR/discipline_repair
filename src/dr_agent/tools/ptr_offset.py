@@ -5,10 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
-from dr_agent.tools.base import DisciplineTool, Occurrence
+from dr_agent.tools.base import DisciplineTool, Instrumentation, Occurrence
 
 if TYPE_CHECKING:
-    from dr_agent.ports import Instrumentation
+    from dr_agent.models import InstrumentationReport
 
 _PTR_OFFSET_INSTRUCTIONS = """\
 # Negative pointer offsets
@@ -59,6 +59,10 @@ class PtrOffsetTool(DisciplineTool):
 
     def __init__(self, instrumentation: Instrumentation) -> None:
         self.instrumentation = instrumentation
+
+    @override
+    def report(self, project: Path) -> InstrumentationReport:
+        return self.instrumentation.report(project)
 
     @override
     def scaffold_workspace(

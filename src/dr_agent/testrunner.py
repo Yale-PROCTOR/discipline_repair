@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from dr_agent.command import run_command
 from dr_agent.models import TestOutcome, TestResult
+
+
+class TestRunner(Protocol):
+    """The interface to run tests."""
+
+    name: str
+
+    def run(self, project: Path) -> TestResult:
+        """Execute the test suite against a built `project`."""
+        ...
 
 
 def default_testinfra_root() -> Path:

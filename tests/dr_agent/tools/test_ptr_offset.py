@@ -5,15 +5,16 @@ from pathlib import Path
 
 import pytest
 
-from dr_agent.models import RepairTarget
+from dr_agent.models import InstrumentationReport, RepairTarget
 from dr_agent.tools import DisciplineTool, PtrOffsetOccurrence, PtrOffsetTool, Span
 
 
 class DummyInstrumentation:
     name = "dummy-ptr"
 
-    def report(self, project: Path):
-        raise NotImplementedError
+    def report(self, project: Path) -> InstrumentationReport:
+        del project
+        return InstrumentationReport()
 
 
 def test_ptr_offset_occurrence_requires_value() -> None:
@@ -31,6 +32,7 @@ def test_ptr_offset_tool_conforms_to_protocol() -> None:
     tool: DisciplineTool = PtrOffsetTool(DummyInstrumentation())
     assert tool.name == "ptr-offset"
     assert "Negative pointer offsets" in tool.instructions
+    assert tool.report(Path()).is_clean
 
 
 def test_ptr_offset_tool_scaffolding(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@ from dr_agent.agents.antigravity import AntigravityAgent
 from dr_agent.agents.base import (
     PROMPT_PLACEHOLDER,
     WORKSPACE_PLACEHOLDER,
+    AgentBinary,
     AgentExecutionResult,
     BaseAgentBinary,
     CliAgentBinary,
@@ -29,6 +30,7 @@ __all__ = [
     "AGENT_REGISTRY",
     "PROMPT_PLACEHOLDER",
     "WORKSPACE_PLACEHOLDER",
+    "AgentBinary",
     "AgentExecutionResult",
     "AntigravityAgent",
     "BaseAgentBinary",

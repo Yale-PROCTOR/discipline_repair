@@ -26,7 +26,7 @@ from dr_agent.models import (
     TestResult,
 )
 from dr_agent.testrunner import ScriptedTestRunner
-from dr_agent.tools import Occurrence
+from dr_agent.tools import Occurrence, PtrOffsetTool
 
 PASSING = [TestResult(outcome=TestOutcome.PASSED)]
 FAILING = [TestResult(outcome=TestOutcome.FAILED, detail="vector 2 mismatch")]
@@ -46,6 +46,10 @@ def report(*spans: int) -> InstrumentationReport:
             for span in spans
         )
     )
+
+
+def make_tools(*reports: InstrumentationReport) -> list[PtrOffsetTool]:
+    return [PtrOffsetTool(ReplayInstrumentation(list(reports)))]
 
 
 @pytest.fixture
@@ -95,7 +99,7 @@ class TestConvergence:
         agent = FakeAgentBinary(edits("// repaired\n"))
         result = run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report(81), report()]),
+            tools=make_tools(report(81), report()),
             agent=agent,
             tests=ScriptedTestRunner(PASSING),
         )
@@ -107,7 +111,7 @@ class TestConvergence:
     def test_accepted_repair_persists_in_the_workspace(self, config: RunConfig) -> None:
         run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report(81), report()]),
+            tools=make_tools(report(81), report()),
             agent=FakeAgentBinary(edits("// repaired\n")),
             tests=ScriptedTestRunner(PASSING),
         )
@@ -117,7 +121,7 @@ class TestConvergence:
         agent = FakeAgentBinary()
         result = run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report()]),
+            tools=make_tools(report()),
             agent=agent,
             tests=ScriptedTestRunner(PASSING),
         )
@@ -127,14 +131,28 @@ class TestConvergence:
     def test_multiple_targets_are_repaired_in_turn(self, config: RunConfig) -> None:
         result = run_repair(
             config,
-            instrumentation=ReplayInstrumentation(
-                [report(81, 141), report(141), report()]
-            ),
+            tools=make_tools(report(81, 141), report(141), report()),
             agent=FakeAgentBinary(edits("// repaired\n")),
             tests=ScriptedTestRunner(PASSING),
         )
         assert result.repaired_all
         assert len(result.iterations) == 2
+
+    def test_multiple_tools_run_sequentially(self, config: RunConfig) -> None:
+        """Sequential multi-tool execution: Tool 1 repairs, then Tool 2 repairs."""
+        tool1 = PtrOffsetTool(ReplayInstrumentation([report(81), report()]))
+        tool2 = PtrOffsetTool(ReplayInstrumentation([report(141), report()]))
+        agent = FakeAgentBinary(edits("// repaired\n"))
+        result = run_repair(
+            config,
+            tools=[tool1, tool2],
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.repaired_all
+        assert len(result.iterations) == 2
+        assert result.iterations[0].index == 1
+        assert result.iterations[1].index == 2
 
 
 @pytest.mark.usefixtures("passing_build")
@@ -143,7 +161,7 @@ class TestRejection:
         """The next attempt must start from clean code, not a compounding bad edit."""
         run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report(81)]),
+            tools=make_tools(report(81)),
             agent=FakeAgentBinary(edits("// a repair that changed nothing\n")),
             tests=ScriptedTestRunner(PASSING),
         )
@@ -152,7 +170,7 @@ class TestRejection:
     def test_failing_tests_reject_the_attempt(self, config: RunConfig) -> None:
         result = run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report(81), report()]),
+            tools=make_tools(report(81), report()),
             agent=FakeAgentBinary(edits("// broke the semantics\n")),
             tests=ScriptedTestRunner(FAILING),
         )
@@ -166,7 +184,7 @@ class TestRejection:
         """Abandoning frees the remaining budget instead of burning it on one target."""
         result = run_repair(
             config.model_copy(update={"max_attempts_per_target": 2}),
-            instrumentation=ReplayInstrumentation([report(81)]),
+            tools=make_tools(report(81)),
             agent=FakeAgentBinary(edits("// no progress\n")),
             tests=ScriptedTestRunner(PASSING),
         )
@@ -177,7 +195,7 @@ class TestRejection:
         agent = FakeAgentBinary(edits("// no progress\n"))
         run_repair(
             config.model_copy(update={"max_attempts_per_target": 2}),
-            instrumentation=ReplayInstrumentation([report(81)]),
+            tools=make_tools(report(81)),
             agent=agent,
             tests=ScriptedTestRunner(PASSING),
         )
@@ -194,7 +212,7 @@ class TestBuildFailure:
         suite = ScriptedTestRunner(PASSING)
         result = run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report(81)]),
+            tools=make_tools(report(81)),
             agent=FakeAgentBinary(edits("// does not compile\n")),
             tests=suite,
         )
@@ -209,7 +227,7 @@ class TestBudget:
     def test_iterations_are_bounded(self, config: RunConfig) -> None:
         result = run_repair(
             config.model_copy(update={"max_attempts_per_target": 1}),
-            instrumentation=ReplayInstrumentation([report(81)]),
+            tools=make_tools(report(81)),
             agent=FakeAgentBinary(edits("// no progress\n")),
             tests=ScriptedTestRunner(PASSING),
         )
@@ -236,7 +254,7 @@ class TestStaging:
 
         run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report(81), report()]),
+            tools=make_tools(report(81), report()),
             agent=FakeAgentBinary(note),
             tests=ScriptedTestRunner(PASSING),
         )
@@ -248,7 +266,7 @@ class TestStaging:
         agent = FakeAgentBinary(edits("// repaired\n"))
         run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report(81), report()]),
+            tools=make_tools(report(81), report()),
             agent=agent,
             tests=ScriptedTestRunner(PASSING),
         )
@@ -263,7 +281,7 @@ class TestStaging:
 
         run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report(81), report()]),
+            tools=make_tools(report(81), report()),
             agent=FakeAgentBinary(builds),
             tests=ScriptedTestRunner(PASSING),
         )
@@ -283,7 +301,7 @@ class TestStaging:
             patch.setattr(cargo, "build", explode)
             run_repair(
                 config,
-                instrumentation=ReplayInstrumentation([report(81)]),
+                tools=make_tools(report(81)),
                 agent=FakeAgentBinary(edits("// half done\n")),
                 tests=ScriptedTestRunner(PASSING),
             )
@@ -296,7 +314,7 @@ class TestStaging:
         with pytest.raises(project_ops.WorkspaceError, match="no Cargo.toml"):
             run_repair(
                 config.model_copy(update={"rust_project": tmp_path / "not-a-crate"}),
-                instrumentation=ReplayInstrumentation([report(81)]),
+                tools=make_tools(report(81)),
                 agent=FakeAgentBinary(),
                 tests=ScriptedTestRunner(PASSING),
             )
@@ -319,7 +337,7 @@ class TestStaging:
             mp.setattr(project_ops, "prepare_workspace", spy_prepare)
             run_repair(
                 config.model_copy(update={"workdir": workdir}),
-                instrumentation=ReplayInstrumentation([report(81), report()]),
+                tools=make_tools(report(81), report()),
                 agent=FakeAgentBinary(edits("// repaired\n")),
                 tests=ScriptedTestRunner(PASSING),
             )
@@ -337,7 +355,7 @@ class TestStaging:
         (workdir / "not-ours.txt").write_text("placed by the caller\n")
         run_repair(
             config.model_copy(update={"workdir": workdir}),
-            instrumentation=ReplayInstrumentation([report(81), report()]),
+            tools=make_tools(report(81), report()),
             agent=FakeAgentBinary(edits("// repaired\n")),
             tests=ScriptedTestRunner(PASSING),
         )
@@ -362,7 +380,7 @@ class TestEvidence:
         artifacts = RunArtifacts(tmp_path / "artifacts")
         run_repair(
             config.model_copy(update={"max_iterations": 1}),
-            instrumentation=ReplayInstrumentation([report(81)]),
+            tools=make_tools(report(81)),
             agent=FakeAgentBinary(edits("// no progress\n"), stdout="I fixed it."),
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
@@ -382,7 +400,7 @@ class TestEvidence:
         artifacts = RunArtifacts(tmp_path / "artifacts")
         run_repair(
             config.model_copy(update={"max_iterations": 1}),
-            instrumentation=ReplayInstrumentation([report(81)]),
+            tools=make_tools(report(81)),
             agent=FakeAgentBinary(edits("// no progress\n")),
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
@@ -397,7 +415,7 @@ class TestEvidence:
         artifacts = RunArtifacts(tmp_path / "artifacts")
         run_repair(
             config,
-            instrumentation=ReplayInstrumentation([report()]),
+            tools=make_tools(report()),
             agent=FakeAgentBinary(),
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
@@ -411,7 +429,7 @@ def test_the_input_project_is_never_touched(config: RunConfig, source: Path) -> 
     before = {path.relative_to(source): path.read_bytes() for path in _files(source)}
     run_repair(
         config,
-        instrumentation=ReplayInstrumentation([report(81), report()]),
+        tools=make_tools(report(81), report()),
         agent=FakeAgentBinary(edits("// repaired\n")),
         tests=ScriptedTestRunner(PASSING),
     )

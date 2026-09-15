@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
-from dr_agent.tools.base import DisciplineTool, Occurrence, Span, normalise_path
+from dr_agent.models import InstrumentationReport
+from dr_agent.tools.base import (
+    DisciplineTool,
+    Instrumentation,
+    Occurrence,
+    Span,
+    normalise_path,
+)
 
 
 class DummyTool:
     name = "dummy"
     instructions = "Dummy instructions"
 
-    def __init__(self) -> None:
-        self.instrumentation: Any = None
+    def report(self, project: Path) -> InstrumentationReport:
+        del project
+        return InstrumentationReport()
 
     def scaffold_workspace(
         self, workspace: Path, *, repo_root: Path | None = None
@@ -123,3 +130,17 @@ def test_discipline_tool_protocol_conformance() -> None:
     tool: DisciplineTool = DummyTool()
     assert tool.name == "dummy"
     assert tool.instructions == "Dummy instructions"
+    assert tool.report(Path()).is_clean
+
+
+def test_instrumentation_protocol_conformance() -> None:
+    class SimpleInstrumentation:
+        name = "simple"
+
+        def report(self, project: Path) -> InstrumentationReport:
+            del project
+            return InstrumentationReport()
+
+    inst: Instrumentation = SimpleInstrumentation()
+    assert inst.name == "simple"
+    assert inst.report(Path()).is_clean

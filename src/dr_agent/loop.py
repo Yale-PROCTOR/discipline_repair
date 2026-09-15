@@ -4,12 +4,13 @@ import itertools
 import logging
 import shutil
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
 from dr_agent import cargo
 from dr_agent import project as project_ops
+from dr_agent.agents import AgentBinary
 from dr_agent.artifacts import RunArtifacts, iteration_slug
 from dr_agent.config import RunConfig
 from dr_agent.gate import evaluate
@@ -22,10 +23,10 @@ from dr_agent.models import (
     TestOutcome,
     TestResult,
 )
-from dr_agent.ports import AgentBinary, Instrumentation, TestRunner
 from dr_agent.prompts import render_repair_prompt
 from dr_agent.targets import build_targets, select_target
-from dr_agent.tools import DisciplineTool, PtrOffsetTool
+from dr_agent.testrunner import TestRunner
+from dr_agent.tools import DisciplineTool, Occurrence
 
 logger = logging.getLogger(__name__)
 
@@ -38,33 +39,65 @@ _BUILD_FAILED_TESTS = TestResult(
 def run_repair(
     config: RunConfig,
     *,
-    instrumentation: Instrumentation | None = None,
-    tool: DisciplineTool | None = None,
+    tools: Sequence[DisciplineTool],
     agent: AgentBinary,
     tests: TestRunner,
     artifacts: RunArtifacts | None = None,
 ) -> RunResult:
-    """Repair discipline violations in the configured project.
+    """Repair discipline violations in the configured project using active tools
+    sequentially.
 
     The input project is copied first and never modified.  Work happens in a
     staging directory outside it, so an agent exploring upwards out of its
     workspace cannot reach the input, and the result is delivered at the end.
     """
-    if tool is None:
-        if instrumentation is None:
-            raise ValueError("either tool or instrumentation must be supplied")
-        tool = PtrOffsetTool(instrumentation)
-
     project_ops.check_destination(config.output)
     with _staging(config) as staging:
         try:
-            return _iterate(
-                config,
-                project_ops.prepare_workspace(config.rust_project, staging / "project"),
-                tool=tool,
-                agent=agent,
-                tests=tests,
-                artifacts=artifacts,
+            workspace = project_ops.prepare_workspace(
+                config.rust_project, staging / "project"
+            )
+            checkpoints_enabled = project_ops.init_checkpoint(workspace)
+            if not checkpoints_enabled:
+                logger.warning(
+                    "proceeding without checkpoints; rejected attempts will persist"
+                )
+
+            all_iterations: list[IterationRecord] = []
+            all_unrepaired: list[str] = []
+            baseline_occurrences: list[Occurrence] = []
+            final_occurrences: list[Occurrence] = []
+
+            for tool in tools:
+                logger.info("running discipline tool: %s", tool.name)
+                tool_result = _iterate(
+                    config,
+                    workspace,
+                    tool=tool,
+                    agent=agent,
+                    tests=tests,
+                    artifacts=artifacts,
+                    checkpoints_enabled=checkpoints_enabled,
+                    iteration_offset=len(all_iterations),
+                )
+                all_iterations.extend(tool_result.iterations)
+                all_unrepaired.extend(tool_result.unrepaired)
+                baseline_occurrences.extend(tool_result.baseline.occurrences)
+                final_occurrences.extend(tool_result.final.occurrences)
+
+            combined_baseline = InstrumentationReport(
+                occurrences=tuple(baseline_occurrences)
+            )
+            combined_final = InstrumentationReport(occurrences=tuple(final_occurrences))
+
+            if artifacts is not None:
+                artifacts.write_model("baseline.json", combined_baseline)
+
+            return RunResult(
+                baseline=combined_baseline,
+                final=combined_final,
+                iterations=tuple(all_iterations),
+                unrepaired=tuple(sorted(all_unrepaired)),
             )
         finally:
             # Only once there is something to deliver: a failure staging the
@@ -100,16 +133,13 @@ def _iterate(
     agent: AgentBinary,
     tests: TestRunner,
     artifacts: RunArtifacts | None,
+    checkpoints_enabled: bool,
+    iteration_offset: int = 0,
 ) -> RunResult:
     tool.scaffold_workspace(workspace)
-    checkpoints_enabled = project_ops.init_checkpoint(workspace)
-    if not checkpoints_enabled:
-        logger.warning("proceeding without checkpoints; rejected attempts will persist")
 
-    baseline = tool.instrumentation.report(workspace)
-    logger.info("baseline: %d occurrence(s)", len(baseline.occurrences))
-    if artifacts is not None:
-        artifacts.write_model("baseline.json", baseline)
+    baseline = tool.report(workspace)
+    logger.info("[%s] baseline: %d occurrence(s)", tool.name, len(baseline.occurrences))
 
     current = baseline
     iterations: list[IterationRecord] = []
@@ -117,18 +147,28 @@ def _iterate(
     last_verdict: dict[str, GateVerdict] = {}
     abandoned: set[str] = set()
 
-    for index in itertools.count(1):
+    for attempt_count in itertools.count(1):
         if current.is_clean:
-            logger.info("no occurrences remain; stopping")
+            logger.info("[%s] no occurrences remain; stopping", tool.name)
             break
 
         target = select_target(build_targets(current), exclude=abandoned)
         if target is None:
-            logger.info("every remaining target has been abandoned; stopping")
+            logger.info(
+                "[%s] every remaining target has been abandoned; stopping",
+                tool.name,
+            )
             break
 
+        index = iteration_offset + attempt_count
         attempt = failures.get(target.label, 0) + 1
-        logger.info("iteration %d: %s (attempt %d)", index, target.label, attempt)
+        logger.info(
+            "[%s] iteration %d: %s (attempt %d)",
+            tool.name,
+            index,
+            target.label,
+            attempt,
+        )
 
         prompt = render_repair_prompt(
             target,
@@ -140,7 +180,8 @@ def _iterate(
         )
         agent_run = agent.run(prompt, workspace, config.agent_timeout_s)
         logger.info(
-            "agent %s exited %d after %.0fs",
+            "[%s] agent %s exited %d after %.0fs",
+            tool.name,
             agent_run.binary,
             agent_run.exit_code,
             agent_run.duration_s,
@@ -151,7 +192,7 @@ def _iterate(
         verdict, after = _assess(
             config=config,
             workspace=workspace,
-            instrumentation=tool.instrumentation,
+            tool=tool,
             tests=tests,
             before=current,
         )
@@ -171,7 +212,11 @@ def _iterate(
             )
 
         if verdict.accepted and after is not None:
-            logger.info("accepted: %d occurrence(s) resolved", len(verdict.resolved))
+            logger.info(
+                "[%s] accepted: %d occurrence(s) resolved",
+                tool.name,
+                len(verdict.resolved),
+            )
             current = after
             failures.pop(target.label, None)
             last_verdict.pop(target.label, None)
@@ -179,15 +224,20 @@ def _iterate(
                 project_ops.checkpoint(workspace, f"repair {target.label}")
             continue
 
-        logger.info("rejected: %s", "; ".join(verdict.reasons))
+        logger.info("[%s] rejected: %s", tool.name, "; ".join(verdict.reasons))
         for note in verdict.warnings:
-            logger.warning("%s", note)
+            logger.warning("[%s] %s", tool.name, note)
         failures[target.label] = attempt
         last_verdict[target.label] = verdict
         if checkpoints_enabled:
             project_ops.revert(workspace)
         if attempt >= config.max_attempts_per_target:
-            logger.warning("abandoning %s after %d attempt(s)", target.label, attempt)
+            logger.warning(
+                "[%s] abandoning %s after %d attempt(s)",
+                tool.name,
+                target.label,
+                attempt,
+            )
             abandoned.add(target.label)
 
     return RunResult(
@@ -229,7 +279,7 @@ def _assess(
     *,
     config: RunConfig,
     workspace: Path,
-    instrumentation: Instrumentation,
+    tool: DisciplineTool,
     tests: TestRunner,
     before: InstrumentationReport,
 ) -> tuple[GateVerdict, InstrumentationReport | None]:
@@ -250,7 +300,7 @@ def _assess(
     after: InstrumentationReport | None
     warnings: list[str] = []
     try:
-        after = instrumentation.report(workspace)
+        after = tool.report(workspace)
     except InstrumentationError as error:
         logger.error("re-instrumentation failed: %s", error)
         after = None
