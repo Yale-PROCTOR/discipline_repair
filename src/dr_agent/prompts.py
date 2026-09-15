@@ -6,51 +6,23 @@ from pathlib import Path
 
 from dr_agent.models import GateVerdict, RepairTarget
 
-_DOCTRINE = """\
-# Negative pointer offsets
-
-C allows pointer arithmetic with negative offsets. Rust slices require non-negative
-indices, so code that walks a pointer backwards cannot be converted to safe slice
-indexing as written, and a naive conversion introduces runtime panics.
-
-The repair is to stop moving a raw pointer and instead keep the original base
-pointer fixed while tracking the current position as a separate integer offset.
-Every access then computes a non-negative index relative to that base.
-
-Note that an offset argument may be negative even when the resulting pointer never
-precedes the base -- a cursor that alternately advances and retreats while drifting
-forward overall is the common case. Such code is still in scope: the negative
-*offset* is what blocks the conversion, regardless of where the pointer ends up.
-
-## Constraints
-
-- Work only inside the workspace named below. A copy of this project may exist
-  elsewhere on the machine; it is not yours to read or change.
-- Preserve observable behaviour exactly. The test suite must still pass.
-- Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
-  function. This crate is a library and its public API is fixed.
-- Keep the change scoped to the target function. Do not restructure unrelated code,
-  reformat the file, or 'improve' anything you were not asked about.
-- If the base pointer is not reachable from inside the target function -- for
-  instance it is only known to the caller -- stop and say so rather than inventing
-  a wrapper. That case is handled elsewhere.
-"""
-
 
 def render_repair_prompt(
     target: RepairTarget,
     *,
     workspace: Path,
     attempt: int,
+    instructions: str,
+    verification_cmd: str | None = None,
     previous: GateVerdict | None = None,
 ) -> str:
     """Build the instruction for one repair attempt."""
-    sections = [_DOCTRINE, _render_target(target, workspace)]
+    sections = [instructions, _render_target(target, workspace)]
 
     if previous is not None and previous.reasons:
         sections.append(_render_feedback(attempt, previous))
 
-    instructions = [
+    body = [
         (
             "Make the repair now: edit the file yourself rather than describing what "
             "you would change, and do not ask for confirmation. Build the crate and "
@@ -64,24 +36,21 @@ def render_repair_prompt(
         tools_lines.append(
             ".scripts/run_tests.sh       # Run the test suite with process isolation"
         )
-    if (workspace / ".scripts" / "check_offsets.sh").exists():
-        cmd = ".scripts/check_offsets.sh"
-        if target.function:
-            cmd += f" --function {target.function}"
+    if verification_cmd:
         tools_lines.append(
-            f"{cmd:<28} # Check if negative pointer offsets remain in target function"
+            f"{verification_cmd:<28} # Check if violations remain in target function"
         )
 
     if tools_lines:
-        instructions.append(
+        body.append(
             "## Verification Tools:\n"
             "To test your changes and verify behavior at any time, run:\n"
             "```bash\n" + "\n".join(tools_lines) + "\n```\n"
-            "Iterate on your changes until tests pass and negative offsets are "
+            "Iterate on your changes until tests pass and issues are "
             "resolved before finishing."
         )
 
-    sections.append("\n\n".join(instructions))
+    sections.append("\n\n".join(body))
     return "\n\n".join(sections)
 
 

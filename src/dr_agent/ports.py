@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 from dr_agent.models import AgentRun, InstrumentationReport, TestResult
 
 
-@runtime_checkable
 class Instrumentation(Protocol):
     """Instruments a project, exercises it, and reports negative-offset sites."""
 
@@ -17,7 +16,6 @@ class Instrumentation(Protocol):
         ...
 
 
-@runtime_checkable
 class AgentBinary(Protocol):
     """A coding agent binary driven non-interactively.
 
@@ -34,7 +32,6 @@ class AgentBinary(Protocol):
         ...
 
 
-@runtime_checkable
 class TestRunner(Protocol):
     """The authoritative answer to "do the tests pass?".
 

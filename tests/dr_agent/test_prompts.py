@@ -30,8 +30,13 @@ def test_render_prompt_basic(tmp_path: Path) -> None:
             ),
         ),
     )
-    prompt = render_repair_prompt(target, workspace=tmp_path, attempt=1)
-    assert "# Negative pointer offsets" in prompt
+    prompt = render_repair_prompt(
+        target,
+        workspace=tmp_path,
+        attempt=1,
+        instructions="# Custom Tool Instructions\n",
+    )
+    assert "# Custom Tool Instructions" in prompt
     assert f"Workspace: `{tmp_path}`" in prompt
     assert "Function: `cp_block`" in prompt
     assert "line=494,column=27 -- offset value `-1` (hits=313)" in prompt
@@ -42,7 +47,6 @@ def test_render_prompt_with_verification_scripts(tmp_path: Path) -> None:
     scripts_dir = tmp_path / ".scripts"
     scripts_dir.mkdir()
     (scripts_dir / "run_tests.sh").touch()
-    (scripts_dir / "check_offsets.sh").touch()
 
     target = RepairTarget(
         file=Path("src/lib.rs"),
@@ -56,10 +60,16 @@ def test_render_prompt_with_verification_scripts(tmp_path: Path) -> None:
             ),
         ),
     )
-    prompt = render_repair_prompt(target, workspace=tmp_path, attempt=1)
+    prompt = render_repair_prompt(
+        target,
+        workspace=tmp_path,
+        attempt=1,
+        instructions="# Custom Tool Instructions\n",
+        verification_cmd=".scripts/custom_check.sh --function cp_block",
+    )
     assert "## Verification Tools:" in prompt
     assert ".scripts/run_tests.sh" in prompt
-    assert ".scripts/check_offsets.sh --function cp_block" in prompt
+    assert ".scripts/custom_check.sh --function cp_block" in prompt
 
 
 def test_render_prompt_with_rejection_feedback(tmp_path: Path) -> None:
@@ -82,7 +92,11 @@ def test_render_prompt_with_rejection_feedback(tmp_path: Path) -> None:
         tests=TestResult(outcome=TestOutcome.FAILED, failures_count=2),
     )
     prompt = render_repair_prompt(
-        target, workspace=tmp_path, attempt=2, previous=previous
+        target,
+        workspace=tmp_path,
+        attempt=2,
+        instructions="# Custom Tool Instructions\n",
+        previous=previous,
     )
     assert "# Previous attempt (#1) was rejected" in prompt
     assert "- test suite failed: 2 test(s) failed" in prompt

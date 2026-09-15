@@ -25,6 +25,7 @@ from dr_agent.models import (
 from dr_agent.ports import AgentBinary, Instrumentation, TestRunner
 from dr_agent.prompts import render_repair_prompt
 from dr_agent.targets import build_targets, select_target
+from dr_agent.tools import DisciplineTool, PtrOffsetTool
 
 logger = logging.getLogger(__name__)
 
@@ -37,24 +38,30 @@ _BUILD_FAILED_TESTS = TestResult(
 def run_repair(
     config: RunConfig,
     *,
-    instrumentation: Instrumentation,
+    instrumentation: Instrumentation | None = None,
+    tool: DisciplineTool | None = None,
     agent: AgentBinary,
     tests: TestRunner,
     artifacts: RunArtifacts | None = None,
 ) -> RunResult:
-    """Repair negative offsets in the configured project.
+    """Repair discipline violations in the configured project.
 
     The input project is copied first and never modified.  Work happens in a
     staging directory outside it, so an agent exploring upwards out of its
     workspace cannot reach the input, and the result is delivered at the end.
     """
+    if tool is None:
+        if instrumentation is None:
+            raise ValueError("either tool or instrumentation must be supplied")
+        tool = PtrOffsetTool(instrumentation)
+
     project_ops.check_destination(config.output)
     with _staging(config) as staging:
         try:
             return _iterate(
                 config,
                 project_ops.prepare_workspace(config.rust_project, staging / "project"),
-                instrumentation=instrumentation,
+                tool=tool,
                 agent=agent,
                 tests=tests,
                 artifacts=artifacts,
@@ -89,16 +96,17 @@ def _iterate(
     config: RunConfig,
     workspace: Path,
     *,
-    instrumentation: Instrumentation,
+    tool: DisciplineTool,
     agent: AgentBinary,
     tests: TestRunner,
     artifacts: RunArtifacts | None,
 ) -> RunResult:
+    tool.scaffold_workspace(workspace)
     checkpoints_enabled = project_ops.init_checkpoint(workspace)
     if not checkpoints_enabled:
         logger.warning("proceeding without checkpoints; rejected attempts will persist")
 
-    baseline = instrumentation.report(workspace)
+    baseline = tool.instrumentation.report(workspace)
     logger.info("baseline: %d occurrence(s)", len(baseline.occurrences))
     if artifacts is not None:
         artifacts.write_model("baseline.json", baseline)
@@ -126,6 +134,8 @@ def _iterate(
             target,
             workspace=workspace,
             attempt=attempt,
+            instructions=tool.instructions,
+            verification_cmd=tool.verification_command(target),
             previous=last_verdict.get(target.label),
         )
         agent_run = agent.run(prompt, workspace, config.agent_timeout_s)
@@ -141,7 +151,7 @@ def _iterate(
         verdict, after = _assess(
             config=config,
             workspace=workspace,
-            instrumentation=instrumentation,
+            instrumentation=tool.instrumentation,
             tests=tests,
             before=current,
         )

@@ -84,40 +84,13 @@ def check_destination(destination: Path) -> None:
         raise WorkspaceError(f"output destination is not empty: {destination}")
 
 
-def write_check_offsets_script(
-    workspace: Path, *, repo_root: Path | None = None
-) -> Path:
-    """Scaffold .scripts/check_offsets.sh for agent self-evaluation."""
-    if repo_root is None:
-        repo_root = Path(__file__).resolve().parent.parent.parent
-    scripts_dir = workspace / ".scripts"
-    scripts_dir.mkdir(parents=True, exist_ok=True)
-    script_path = scripts_dir / "check_offsets.sh"
-    content = f"""\
-#!/usr/bin/env bash
-set -euo pipefail
-SCRIPT_DIR="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
-PROJECT_DIR="$(realpath "$SCRIPT_DIR/..")"
-DR_AGENT_REPO="{repo_root}"
-
-exec uv run --directory "$DR_AGENT_REPO" \\
-    ptr-offset-analyzer --rust-project "$PROJECT_DIR" "$@"
-"""
-    script_path.write_text(content, encoding="utf-8")
-    script_path.chmod(0o755)
-    return script_path
-
-
-def prepare_workspace(
-    source: Path, destination: Path, *, repo_root: Path | None = None
-) -> Path:
+def prepare_workspace(source: Path, destination: Path) -> Path:
     """Copy the input project to `destination` and return it."""
     if not (source / "Cargo.toml").exists():
         raise WorkspaceError(f"no Cargo.toml in input project: {source}")
 
     check_destination(destination)
     stage_copy(source, destination, keep_history=True)
-    write_check_offsets_script(destination, repo_root=repo_root)
     logger.info("prepared workspace %s from %s", destination, source)
     return destination
 

@@ -311,11 +311,9 @@ class TestStaging:
         observed: list[Path] = []
         original_prepare = project_ops.prepare_workspace
 
-        def spy_prepare(
-            source: Path, destination: Path, *, repo_root: Path | None = None
-        ) -> Path:
+        def spy_prepare(source: Path, destination: Path) -> Path:
             observed.append(destination)
-            return original_prepare(source, destination, repo_root=repo_root)
+            return original_prepare(source, destination)
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(project_ops, "prepare_workspace", spy_prepare)
