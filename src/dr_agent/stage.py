@@ -86,6 +86,16 @@ def _config(stage_input: StageInput) -> RunConfig:
         agent_provider=_text(llm.get("provider")),
         agent_model=_text(config.get("model") or llm.get("model")),
         replay=tuple(Path(str(name)) for name in config.get("replay", ())),
+        **(
+            {"tools": tuple(str(t) for t in config["tools"])}
+            if "tools" in config
+            else {}
+        ),
+        **(
+            {"axm_analyzer_root": Path(str(config["axm_analyzer_root"]))}
+            if "axm_analyzer_root" in config
+            else {}
+        ),
         # Unknown config keys are ignored: the table evolves additively.
         **({"agent_binary": str(agent)} if agent else {}),
         **{key: config[key] for key in _PASSED_THROUGH if key in config},

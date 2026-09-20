@@ -19,6 +19,8 @@ from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
 from dr_agent.testrunner import NullTestRunner, TestinfraRunner, TestRunner
+from dr_agent.tools.axm_violation.analyzer import AxmViolationAnalyzer
+from dr_agent.tools.axm_violation.discipline import AxmViolationTool
 from dr_agent.tools.base import DisciplineTool, Instrumentation
 from dr_agent.tools.ptr_offset.analyzer import PtrOffsetAnalyzer
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetTool
@@ -73,19 +75,46 @@ def active_tools_for(
     config: RunConfig, artifacts: RunArtifacts
 ) -> tuple[DisciplineTool, ...]:
     """Return the sequential suite of discipline repair tools active for the run."""
-    if config.replay:
-        instrumentation: Instrumentation = ReplayInstrumentation.from_files(
-            config.replay
-        )
-    else:
-        instrumentation = PtrOffsetAnalyzer(
-            config.analyzer_root,
-            testinfra_root=config.testinfra_root,
-            test_package=config.test_package,
-            timeout_s=config.instrument_timeout_s,
-            artifacts=artifacts.path("instrument"),
-        )
-    return (PtrOffsetTool(instrumentation),)
+    tools: list[DisciplineTool] = []
+    for tool_name in config.tools:
+        instrumentation: Instrumentation
+        if tool_name == "ptr-offset":
+            if config.replay:
+                instrumentation = ReplayInstrumentation.from_files(config.replay)
+            else:
+                art_dir = (
+                    artifacts.path("instrument")
+                    if len(config.tools) == 1
+                    else artifacts.path("instrument/ptr_offset")
+                )
+                instrumentation = PtrOffsetAnalyzer(
+                    config.analyzer_root,
+                    testinfra_root=config.testinfra_root,
+                    test_package=config.test_package,
+                    timeout_s=config.instrument_timeout_s,
+                    artifacts=art_dir,
+                )
+            tools.append(PtrOffsetTool(instrumentation))
+        elif tool_name == "axm-violation":
+            if config.replay:
+                instrumentation = ReplayInstrumentation.from_files(config.replay)
+            else:
+                art_dir = (
+                    artifacts.path("instrument")
+                    if len(config.tools) == 1
+                    else artifacts.path("instrument/axm_violation")
+                )
+                instrumentation = AxmViolationAnalyzer(
+                    config.axm_analyzer_root,
+                    testinfra_root=config.testinfra_root,
+                    test_package=config.test_package,
+                    timeout_s=config.instrument_timeout_s,
+                    artifacts=art_dir,
+                )
+            tools.append(AxmViolationTool(instrumentation))
+        else:
+            raise ValueError(f"unknown discipline repair tool: {tool_name!r}")
+    return tuple(tools)
 
 
 def test_runner_for(config: RunConfig) -> TestRunner:

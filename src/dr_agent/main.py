@@ -72,10 +72,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="replay these reports instead of running the instrumentation tool",
     )
     parser.add_argument(
+        "--tools",
+        nargs="+",
+        default=list(RunConfig.model_fields["tools"].default),
+        choices=["ptr-offset", "axm-violation"],
+        help="discipline repair tools to run in sequence",
+    )
+    parser.add_argument(
         "--analyzer-root",
         type=Path,
         default=None,
         help="ptr_offset_analyzer checkout (default: the vendored copy)",
+    )
+    parser.add_argument(
+        "--axm-analyzer-root",
+        type=Path,
+        default=None,
+        help="axm_violation_analyzer checkout (default: the vendored copy)",
     )
     parser.add_argument(
         "--test-runner",
@@ -139,7 +152,9 @@ def _config(args: argparse.Namespace) -> RunConfig:
         agent_provider=args.agent_provider,
         max_attempts_per_target=args.max_attempts_per_target,
         replay=tuple(args.replay or ()),
+        tools=tuple(args.tools),
         analyzer_root=args.analyzer_root,
+        axm_analyzer_root=args.axm_analyzer_root,
         test_runner=args.test_runner,
         testinfra_root=args.testinfra_root,
         keep_instrument_workspaces=args.keep_instrument_workspaces,
