@@ -1,0 +1,595 @@
+"""The `axm_violation_analyzer` adapter."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import shutil
+import sys
+import tempfile
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, NamedTuple
+
+from dr_agent.artifacts import setup_logging
+from dr_agent.command import CommandResult, run_command
+from dr_agent.instrument import InstrumentationError
+from dr_agent.models import InstrumentationReport
+from dr_agent.targets import build_targets
+from dr_agent.testrunner import default_testinfra_root
+from dr_agent.tools.axm_violation.discipline import AxmViolationOccurrence
+from dr_agent.tools.base import Span, normalise_path
+
+logger = logging.getLogger(__name__)
+
+LOG_NAME = "AXM_ANALYSIS.jsonl"
+DEFAULT_TOOLCHAIN = "nightly-2025-06-23"
+
+_FRAME = re.compile(
+    r"^\s*\d+:\s+(?P<symbol>\S.*?)\n\s+at (?P<file>.+):(?P<line>\d+):(?P<column>\d+)$",
+    re.MULTILINE,
+)
+
+
+def detect_toolchain(
+    project: Path | None = None, fallback: str = DEFAULT_TOOLCHAIN
+) -> str:
+    """Read toolchain from project's `rust-toolchain` / `rust-toolchain.toml`."""
+    if project is not None:
+        pin = project / "rust-toolchain"
+        if pin.is_file():
+            text = pin.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        pin_toml = project / "rust-toolchain.toml"
+        if pin_toml.is_file():
+            for line in pin_toml.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("channel"):
+                    val = line.split("=", 1)[-1].strip().strip('"').strip("'")
+                    if val:
+                        return val
+    return fallback
+
+
+def default_root() -> Path:
+    """The analyzer checkout vendored alongside the package."""
+    return Path(__file__).resolve().parents[3] / "resources" / "axm_violation_analyzer"
+
+
+def parse_log(text: str) -> list[dict[str, Any]]:
+    """Decode the tool's JSON-lines log, skipping anything unreadable."""
+    records: list[dict[str, Any]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            logger.warning("skipping unreadable log line %d", number)
+            continue
+        if not isinstance(record, dict):
+            logger.warning("skipping non-object log line %d", number)
+            continue
+        records.append(record)
+    return records
+
+
+def enclosing_function(
+    backtrace: str, *, file: str, line: int, column: int
+) -> str | None:
+    """Recover the function containing a logged site from its backtrace.
+
+    The frame reporting the site's own location is the caller of the shim.
+    """
+    for frame in _FRAME.finditer(backtrace):
+        frame_file = normalise_path(frame["file"])
+        if (
+            int(frame["line"]) == line
+            and int(frame["column"]) == column
+            and (frame_file == file or frame_file.endswith(f"/{file}"))
+        ):
+            return _function_name(frame["symbol"])
+    return None
+
+
+class _Record(NamedTuple):
+    """One log line with its source location and occurrence metadata."""
+
+    file: str
+    line: int
+    column: int
+    access: str
+    by_site: str
+    tag_id: int | None
+    by_tag: int | None
+    function: str | None
+
+
+def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
+    try:
+        if "file" in raw and "line" in raw:
+            raw_file = str(raw["file"])
+            reported = int(raw["line"])
+            column = int(raw.get("col", raw.get("column", 0)))
+        elif "site" in raw:
+            parts = str(raw["site"]).rsplit(":", 2)
+            if len(parts) == 3:
+                raw_file, reported, column = parts[0], int(parts[1]), int(parts[2])
+            elif len(parts) == 2:
+                raw_file, reported, column = parts[0], int(parts[1]), 0
+            else:
+                raw_file, reported, column = parts[0], 0, 0
+        else:
+            logger.warning("skipping log record without a usable site: %r", raw)
+            return None
+
+        file = normalise_path(_relative(raw_file, root))
+        access = str(raw.get("access", "read")).lower()
+        by_site = _relative(str(raw.get("by_site", "")), root)
+        tag_id = (
+            int(raw["tag_id"])
+            if "tag_id" in raw and raw["tag_id"] is not None
+            else None
+        )
+        by_tag = (
+            int(raw["by_tag"])
+            if "by_tag" in raw and raw["by_tag"] is not None
+            else None
+        )
+    except (KeyError, TypeError, ValueError):
+        logger.warning("skipping log record with invalid fields: %r", raw)
+        return None
+
+    return _Record(
+        file=file,
+        line=reported,
+        column=column,
+        access=access,
+        by_site=by_site,
+        tag_id=tag_id,
+        by_tag=by_tag,
+        function=enclosing_function(
+            str(raw.get("bt", "")), file=file, line=reported, column=column
+        ),
+    )
+
+
+def build_report(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    root: Path | None = None,
+) -> InstrumentationReport:
+    """Aggregate raw log records into one occurrence per site.
+
+    The tool logs a line per dynamic hit, in no particular order, so hits are
+    counted and sites are sorted positionally.
+    """
+    first: dict[tuple[str, int, int], _Record] = {}
+    hits: Counter[tuple[str, int, int]] = Counter()
+    for raw in records:
+        record = _read(raw, root=root)
+        if record is None:
+            continue
+        site = (record.file, record.line, record.column)
+        first.setdefault(site, record)
+        hits[site] += 1
+
+    ordinals: Counter[tuple[str, str | None, int]] = Counter()
+    occurrences: list[AxmViolationOccurrence] = []
+    for site in sorted(first):
+        record = first[site]
+        group = (record.file, record.function, record.column)
+        occurrences.append(
+            AxmViolationOccurrence(
+                file=Path(record.file),
+                span=Span(line=record.line, column=record.column),
+                access=record.access,
+                by_site=record.by_site,
+                tag_id=record.tag_id,
+                by_tag=record.by_tag,
+                function=record.function,
+                ordinal=ordinals[group],
+                extra={"hits": hits[site]},
+            )
+        )
+        ordinals[group] += 1
+
+    return InstrumentationReport(occurrences=tuple(occurrences))
+
+
+class AxmViolationAnalyzer:
+    """Drives the AXM violation analyzer directly over a project.
+
+    The tool rewrites sources in memory using VirtualFileLoader, so sources on
+    disk are never modified. `CARGO_TARGET_DIR` isolates instrumented build
+    artifacts under `project/target/instrumented`.
+    """
+
+    name = "axm-violation"
+
+    def __init__(
+        self,
+        root: Path | None = None,
+        *,
+        testinfra_root: Path | None = None,
+        test_package: Path | None = None,
+        toolchain: str | None = None,
+        timeout_s: float = 900.0,
+        artifacts: Path | None = None,
+    ) -> None:
+        self._root = root if root is not None else default_root()
+        self._testinfra_root = (testinfra_root or default_testinfra_root()).resolve()
+        self._test_package = test_package.resolve() if test_package else None
+        self._toolchain = toolchain
+        self._timeout_s = timeout_s
+        self._artifacts = artifacts
+        self._built: str | None = None
+        self._calls = 0
+
+    def report(
+        self, project: Path, *, compile_only: bool = False
+    ) -> InstrumentationReport:
+        project_abs = project.resolve()
+        toolchain = self._toolchain or detect_toolchain(project_abs)
+        self._build_tool(toolchain=toolchain)
+        self._calls += 1
+        target_dir = project_abs / "target" / "instrumented"
+
+        with tempfile.TemporaryDirectory(prefix="dr-instrument-") as temp_dir:
+            log = Path(temp_dir) / LOG_NAME
+
+            # Phase A: Compile and instrument the crate
+            compile_res = self._compile(
+                project_abs, toolchain=toolchain, target_dir=target_dir
+            )
+            if not compile_res.ok:
+                self._keep(compile_res, log=log)
+                raise InstrumentationError(
+                    f"the instrumented compilation failed "
+                    f"(exit {compile_res.exit_code}): {compile_res.output}"
+                )
+
+            if compile_only:
+                self._keep(compile_res, log=log)
+                logger.info("compile-only pass succeeded for %s", project)
+                return InstrumentationReport()
+
+            # Phase B: Dynamic test driving via testinfra
+            exercise = self._drive_testinfra(
+                project_abs,
+                toolchain=toolchain,
+                log=log,
+            )
+            if not log.exists() and (project_abs / LOG_NAME).exists():
+                shutil.move(project_abs / LOG_NAME, log)
+
+            self._keep(exercise, log=log)
+
+            if not exercise.ok:
+                raise InstrumentationError(
+                    f"the instrumented test execution failed "
+                    f"(exit {exercise.exit_code}): {exercise.output}"
+                )
+
+            if not log.exists():
+                logger.info("no AXM violations logged for %s", project)
+                return InstrumentationReport()
+
+            report = build_report(parse_log(log.read_text()), root=project_abs)
+            logger.info("%d site(s) reported for %s", len(report.occurrences), project)
+            return report
+
+    def _compile(
+        self, project: Path, *, toolchain: str, target_dir: Path
+    ) -> CommandResult:
+        """Phase A: compile target under RUSTC_WORKSPACE_WRAPPER."""
+        argv = ["cargo", "build", "--manifest-path", str(project / "Cargo.toml")]
+        return run_command(
+            argv,
+            cwd=project,
+            timeout_s=self._timeout_s,
+            env=self._env(toolchain=toolchain, wrapper=True, target_dir=target_dir),
+        )
+
+    def _drive_testinfra(
+        self,
+        project: Path,
+        *,
+        toolchain: str,
+        log: Path,
+    ) -> CommandResult:
+        """Phase B: dynamically drive tests using testinfra."""
+        cmd = [
+            "uv",
+            "run",
+            "--directory",
+            str(self._testinfra_root),
+            "testinfra",
+            "run",
+            "--project-dir",
+            str(project.resolve()),
+        ]
+        if self._test_package is not None:
+            cmd.extend(["--vectors", str(self._test_package.resolve())])
+
+        return run_command(
+            cmd,
+            cwd=project,
+            timeout_s=self._timeout_s,
+            env=self._testinfra_env(project, toolchain=toolchain, log=log),
+        )
+
+    def _testinfra_env(
+        self, project: Path, *, toolchain: str, log: Path
+    ) -> dict[str, str]:
+        """Environment passed to testinfra with wrapper, logger and runtime settings."""
+        runtime = self._root / "runtime" / "target" / "release"
+        env = dict(os.environ)
+        env["ANALYZER_LOG_FILE"] = str(log.resolve())
+        env["RUSTUP_TOOLCHAIN"] = toolchain
+        env["RUSTC_WORKSPACE_WRAPPER"] = str(
+            self._root / "instrumenter" / "target" / "release" / "instrumenter"
+        )
+        env["RUSTFLAGS"] = (
+            f"-L {runtime / 'deps'} "
+            f"--extern runtime_logger={runtime / 'libruntime.rlib'} "
+            f"-C instrument-coverage"
+        )
+        profdata_dir = project.resolve() / "target" / "profdata"
+        profdata_dir.mkdir(parents=True, exist_ok=True)
+        env["LLVM_PROFILE_FILE"] = str(profdata_dir / "%m_%p.profraw")
+        return env
+
+    def _keep(self, exercise: CommandResult, *, log: Path) -> None:
+        """Copy out execution outputs and raw log records to artifacts directory."""
+        if self._artifacts is None:
+            return
+        into = self._artifacts / f"{self._calls:03d}"
+        into.mkdir(parents=True, exist_ok=True)
+        (into / "run.out").write_text(exercise.output, encoding="utf-8")
+        if log.exists():
+            shutil.copyfile(log, into / LOG_NAME)
+
+    def _build_tool(self, *, toolchain: str) -> None:
+        """Build the instrumenter and the runtime shim; cargo no-ops when fresh."""
+        if self._built == toolchain:
+            return
+        for package in ("instrumenter", "runtime"):
+            manifest = self._root / package / "Cargo.toml"
+            result = run_command(
+                ["cargo", "build", "--release", "--manifest-path", str(manifest)],
+                cwd=self._root,
+                timeout_s=self._timeout_s,
+                env=self._env(toolchain=toolchain),
+            )
+            if not result.ok:
+                raise InstrumentationError(
+                    f"could not build the analyzer's {package} "
+                    f"(exit {result.exit_code}): {result.output}"
+                )
+        self._built = toolchain
+
+    def _env(
+        self,
+        *,
+        toolchain: str,
+        wrapper: bool = False,
+        log: Path | None = None,
+        target_dir: Path | None = None,
+    ) -> dict[str, str]:
+        """Inherit environment variables and inject instrumenter/runtime settings."""
+        runtime = self._root / "runtime" / "target" / "release"
+        env = dict(os.environ)
+        env["RUSTUP_TOOLCHAIN"] = toolchain
+        env["RUSTFLAGS"] = (
+            f"-L {runtime / 'deps'} "
+            f"--extern runtime_logger={runtime / 'libruntime.rlib'} "
+            f"-C instrument-coverage"
+        )
+        if wrapper:
+            env["RUSTC_WORKSPACE_WRAPPER"] = str(
+                self._root / "instrumenter" / "target" / "release" / "instrumenter"
+            )
+            if target_dir is not None:
+                env["CARGO_TARGET_DIR"] = str(target_dir)
+                profdata_dir = target_dir / "profdata"
+                profdata_dir.mkdir(parents=True, exist_ok=True)
+                env["LLVM_PROFILE_FILE"] = str(profdata_dir / "%m_%p.profraw")
+        if log is not None:
+            env["ANALYZER_LOG_FILE"] = str(log)
+        return env
+
+
+def _relative(value: str, root: Path | None) -> str:
+    """Render a reported path relative to the project it was reported from."""
+    path = Path(value)
+    if root is None or not path.is_absolute():
+        return value
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        logger.debug("reported path lies outside the project: %s", path)
+        return value
+
+
+def _function_name(symbol: str) -> str:
+    """Reduce a backtrace symbol to the function's own name."""
+    return symbol.split("::{{closure}}")[0].rsplit("::", 1)[-1]
+
+
+def format_report(report: InstrumentationReport, *, function: str | None = None) -> str:
+    """Format an instrumentation report grouped by target function."""
+    if function is not None:
+        report = report.for_function(function)
+        if not report.occurrences:
+            return (
+                f"All AXM violations in function `{function}` resolved! (0 occurrences)"
+            )
+        total = len(report.occurrences)
+        header = (
+            f"AXM Violation Report for function `{function}`: {total} occurrence(s)"
+        )
+    else:
+        if not report.occurrences:
+            return "All AXM violations resolved! (0 occurrences)"
+        total = len(report.occurrences)
+        targets = build_targets(report)
+        header = (
+            f"AXM Violation Report: {total} occurrence(s) "
+            f"across {len(targets)} function(s)"
+        )
+
+    targets = build_targets(report)
+    lines = [header, ""]
+    for target in targets:
+        fn = target.function or "<unknown function>"
+        count = len(target.occurrences)
+        lines.append(f"Function: {target.file}::{fn} ({count} occurrence(s)):")
+        for occ in target.occurrences:
+            span = occ.span
+            loc = (
+                f"Line {span.line}, Col {span.column}" if span.line else span.identity()
+            )
+            access = (
+                f" | access: {occ.access}"
+                if isinstance(occ, AxmViolationOccurrence)
+                else ""
+            )
+            by_site = (
+                f" | by: {occ.by_site}"
+                if isinstance(occ, AxmViolationOccurrence) and occ.by_site
+                else ""
+            )
+            hits = f" | hits: {occ.extra['hits']}" if "hits" in occ.extra else ""
+            lines.append(f"  - {loc}{access}{by_site}{hits}")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI parser for standalone axm_violation_analyzer execution."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run axm_violation_analyzer dynamic instrumentation on a Rust project."
+        )
+    )
+    parser.add_argument(
+        "--rust-project",
+        type=Path,
+        required=True,
+        help="input Rust project directory",
+    )
+    parser.add_argument(
+        "-f",
+        "--function",
+        type=str,
+        default=None,
+        help="filter report occurrences to a specific function name",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="output JSON file for InstrumentationReport (default: stdout)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="output raw JSON instead of formatted summary (when --output is unset)",
+    )
+    parser.add_argument(
+        "--compile-only",
+        action="store_true",
+        help=(
+            "only run compilation/static instrumentation pass (cargo build), "
+            "skipping dynamic execution"
+        ),
+    )
+    parser.add_argument(
+        "--analyzer-root",
+        type=Path,
+        default=None,
+        help="axm_violation_analyzer checkout (default: vendored copy)",
+    )
+    parser.add_argument(
+        "--testinfra-root",
+        type=Path,
+        default=None,
+        help="test_infrastructure checkout (default: vendored copy)",
+    )
+    parser.add_argument(
+        "--test-package",
+        type=Path,
+        default=None,
+        help="optional test vectors package path for testinfra",
+    )
+    parser.add_argument(
+        "--toolchain",
+        default=None,
+        help=(
+            f"rustup toolchain override (default: auto-detect from project, "
+            f"fallback: {DEFAULT_TOOLCHAIN})"
+        ),
+    )
+    parser.add_argument(
+        "--timeout-s",
+        type=float,
+        default=900.0,
+        help="timeout in seconds for analyzer run",
+    )
+    parser.add_argument(
+        "--artifacts-dir",
+        type=Path,
+        default=None,
+        help="artifacts directory to save run logs and outputs",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point for running axm_violation_analyzer standalone."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    setup_logging(level=logging.INFO)
+
+    analyzer = AxmViolationAnalyzer(
+        root=args.analyzer_root,
+        testinfra_root=args.testinfra_root,
+        test_package=args.test_package,
+        toolchain=args.toolchain,
+        timeout_s=args.timeout_s,
+        artifacts=args.artifacts_dir,
+    )
+
+    try:
+        report = analyzer.report(args.rust_project, compile_only=args.compile_only)
+    except Exception as exc:
+        logger.error("instrumentation failed: %s", exc)
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.function is not None:
+        report = report.for_function(args.function)
+
+    report_json = report.model_dump_json(indent=2)
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(report_json, encoding="utf-8")
+        logger.info("wrote report to %s", args.output)
+    elif args.json:
+        print(report_json)
+    else:
+        print(format_report(report, function=args.function))
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
