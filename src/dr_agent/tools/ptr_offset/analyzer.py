@@ -21,7 +21,8 @@ from dr_agent.instrument import InstrumentationError
 from dr_agent.models import InstrumentationReport
 from dr_agent.targets import build_targets
 from dr_agent.testrunner import default_testinfra_root
-from dr_agent.tools import PtrOffsetOccurrence, Span, normalise_path
+from dr_agent.tools.base import Span, normalise_path
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ def detect_toolchain(
 
 def default_root() -> Path:
     """The analyzer checkout vendored alongside the package."""
-    return Path(__file__).resolve().parent.parent / "resources" / "ptr_offset_analyzer"
+    return Path(__file__).resolve().parents[3] / "resources" / "ptr_offset_analyzer"
 
 
 def parse_log(text: str) -> list[dict[str, Any]]:

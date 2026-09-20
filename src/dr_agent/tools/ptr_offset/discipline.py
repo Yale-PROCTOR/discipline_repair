@@ -69,7 +69,7 @@ class PtrOffsetTool(DisciplineTool):
         self, workspace: Path, *, repo_root: Path | None = None
     ) -> None:
         if repo_root is None:
-            repo_root = Path(__file__).resolve().parent.parent.parent.parent
+            repo_root = Path(__file__).resolve().parents[4]
         scripts_dir = workspace / ".scripts"
         scripts_dir.mkdir(parents=True, exist_ok=True)
         script_path = scripts_dir / "check_offsets.sh"

@@ -13,10 +13,10 @@ from typing import Any
 
 import pytest
 
-from dr_agent import ptr_offset_analyzer as analyzer_mod
 from dr_agent.command import CommandResult
 from dr_agent.instrument import InstrumentationError
-from dr_agent.ptr_offset_analyzer import (
+from dr_agent.tools.ptr_offset import analyzer as analyzer_mod
+from dr_agent.tools.ptr_offset.analyzer import (
     LOG_NAME,
     PtrOffsetAnalyzer,
     build_report,
@@ -501,3 +501,10 @@ class TestDetectToolchain:
         )
         env = tool.phase("build")[2]
         assert env["RUSTUP_TOOLCHAIN"] == "custom-nightly"
+
+
+def test_default_root() -> None:
+    root = analyzer_mod.default_root()
+    assert root.name == "ptr_offset_analyzer"
+    assert (root / "instrumenter").is_dir()
+    assert (root / "runtime").is_dir()

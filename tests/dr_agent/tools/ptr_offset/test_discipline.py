@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
 
 from dr_agent.models import InstrumentationReport, RepairTarget
-from dr_agent.tools import DisciplineTool, PtrOffsetOccurrence, PtrOffsetTool, Span
+from dr_agent.tools import DisciplineTool, Span
+from dr_agent.tools.ptr_offset import PtrOffsetOccurrence, PtrOffsetTool
 
 
 class DummyInstrumentation:
@@ -44,6 +46,19 @@ def test_ptr_offset_tool_scaffolding(tmp_path: Path) -> None:
     assert os.access(script, os.X_OK)
     content = script.read_text()
     assert "ptr-offset-analyzer" in content
+
+
+def test_ptr_offset_tool_scaffolding_default_repo_root(tmp_path: Path) -> None:
+    tool = PtrOffsetTool(DummyInstrumentation())
+    tool.scaffold_workspace(tmp_path)
+
+    script = tmp_path / ".scripts" / "check_offsets.sh"
+    assert script.exists()
+    content = script.read_text()
+    assert "ptr-offset-analyzer" in content
+    match = re.search(r'DR_AGENT_REPO="([^"]+)"', content)
+    assert match is not None
+    assert (Path(match.group(1)) / "pyproject.toml").is_file()
 
 
 def test_ptr_offset_tool_verification_command() -> None:

@@ -11,7 +11,7 @@ dependencies = [
 [project.scripts]
 dr-agent = "dr_agent.main:main"
 dr-stage = "dr_agent.stage:main"
-ptr-offset-analyzer = "dr_agent.ptr_offset_analyzer:main"
+ptr-offset-analyzer = "dr_agent.tools.ptr_offset.analyzer:main"
 
 
 [build-system]

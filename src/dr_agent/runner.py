@@ -18,9 +18,9 @@ from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput, UsageS
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
-from dr_agent.ptr_offset_analyzer import PtrOffsetAnalyzer
 from dr_agent.testrunner import NullTestRunner, TestinfraRunner, TestRunner
-from dr_agent.tools import DisciplineTool, Instrumentation, PtrOffsetTool
+from dr_agent.tools import DisciplineTool, Instrumentation
+from dr_agent.tools.ptr_offset import PtrOffsetAnalyzer, PtrOffsetTool
 
 logger = logging.getLogger(__name__)
 

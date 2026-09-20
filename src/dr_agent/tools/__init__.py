@@ -9,7 +9,7 @@ from dr_agent.tools.base import (
     Span,
     normalise_path,
 )
-from dr_agent.tools.ptr_offset import PtrOffsetOccurrence, PtrOffsetTool
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence, PtrOffsetTool
 
 __all__ = [
     "DisciplineTool",
