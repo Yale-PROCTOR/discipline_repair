@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from dr_agent import agents
+from dr_agent.agents.registry import get_agent
 from dr_agent.artifacts import (
     LOG_NAME,
     RunArtifacts,
@@ -19,8 +19,9 @@ from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
 from dr_agent.testrunner import NullTestRunner, TestinfraRunner, TestRunner
-from dr_agent.tools import DisciplineTool, Instrumentation
-from dr_agent.tools.ptr_offset import PtrOffsetAnalyzer, PtrOffsetTool
+from dr_agent.tools.base import DisciplineTool, Instrumentation
+from dr_agent.tools.ptr_offset.analyzer import PtrOffsetAnalyzer
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetTool
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
     result = run_repair(
         config,
         tools=active_tools_for(config, artifacts),
-        agent=agents.get_agent(config.agent_binary, config.agent_model),
+        agent=get_agent(config.agent_binary, config.agent_model),
         tests=test_runner_for(config),
         artifacts=artifacts,
     )

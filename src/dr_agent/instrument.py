@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from dr_agent.models import InstrumentationReport
-from dr_agent.tools import Occurrence
+from dr_agent.tools.base import Occurrence
 
 logger = logging.getLogger(__name__)
 

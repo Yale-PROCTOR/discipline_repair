@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from dr_agent.models import InstrumentationReport, RepairTarget
-from dr_agent.tools import DisciplineTool, Span
-from dr_agent.tools.ptr_offset import PtrOffsetOccurrence, PtrOffsetTool
+from dr_agent.tools.base import DisciplineTool, Span
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence, PtrOffsetTool
 
 
 class DummyInstrumentation:

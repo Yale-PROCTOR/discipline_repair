@@ -6,7 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from dr_agent import agents, runner
+from dr_agent import runner
+from dr_agent.agents.registry import available
 from dr_agent.config import (
     ARTIFACTS_DIRNAME,
     OUT_DIRNAME,
@@ -47,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--agent",
         default=RunConfig.model_fields["agent_binary"].default,
-        choices=agents.available(),
+        choices=available(),
         help="coding agent binary to drive",
     )
     parser.add_argument(

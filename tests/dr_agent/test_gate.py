@@ -12,7 +12,7 @@ from dr_agent.models import (
     TestOutcome,
     TestResult,
 )
-from dr_agent.tools import Occurrence
+from dr_agent.tools.base import Occurrence
 
 OK_BUILD = BuildResult(ok=True, exit_code=0)
 BROKEN_BUILD = BuildResult(ok=False, exit_code=101, output="error[E0308]")

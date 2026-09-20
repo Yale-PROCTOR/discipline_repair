@@ -13,7 +13,8 @@ from dr_agent.models import (
     TestResult,
 )
 from dr_agent.prompts import render_repair_prompt
-from dr_agent.tools import PtrOffsetOccurrence, Span
+from dr_agent.tools.base import Span
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
 
 def test_render_prompt_basic(tmp_path: Path) -> None:

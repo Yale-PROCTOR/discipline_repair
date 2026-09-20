@@ -14,7 +14,7 @@ import pytest
 
 from dr_agent import cargo
 from dr_agent import project as project_ops
-from dr_agent.agents import FakeAgentBinary
+from dr_agent.agents.fake import FakeAgentBinary
 from dr_agent.artifacts import RunArtifacts, iteration_slug
 from dr_agent.config import RunConfig
 from dr_agent.instrument import ReplayInstrumentation
@@ -26,7 +26,8 @@ from dr_agent.models import (
     TestResult,
 )
 from dr_agent.testrunner import ScriptedTestRunner
-from dr_agent.tools import Occurrence, PtrOffsetTool
+from dr_agent.tools.base import Occurrence
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetTool
 
 PASSING = [TestResult(outcome=TestOutcome.PASSED)]
 FAILING = [TestResult(outcome=TestOutcome.FAILED, detail="vector 2 mismatch")]

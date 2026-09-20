@@ -8,7 +8,7 @@ from dr_agent.models import (
     TestOutcome,
     TestResult,
 )
-from dr_agent.tools import Occurrence
+from dr_agent.tools.base import Occurrence
 
 
 class TestReport:

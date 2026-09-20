@@ -10,7 +10,7 @@ from pathlib import Path
 
 from dr_agent import cargo
 from dr_agent import project as project_ops
-from dr_agent.agents import AgentBinary
+from dr_agent.agents.base import AgentBinary
 from dr_agent.artifacts import RunArtifacts, iteration_slug
 from dr_agent.config import RunConfig
 from dr_agent.gate import evaluate
@@ -26,7 +26,7 @@ from dr_agent.models import (
 from dr_agent.prompts import render_repair_prompt
 from dr_agent.targets import build_targets, select_target
 from dr_agent.testrunner import TestRunner
-from dr_agent.tools import DisciplineTool, Occurrence
+from dr_agent.tools.base import DisciplineTool, Occurrence
 
 logger = logging.getLogger(__name__)
 
