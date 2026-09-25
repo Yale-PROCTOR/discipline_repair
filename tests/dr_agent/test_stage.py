@@ -383,3 +383,26 @@ class TestConfigTable:
         result = envelope.result()
         assert result.usage is None
         assert result.models == ()
+
+    def test_stage_passes_through_analyzer_roots_and_options(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.write(
+            config={
+                "agent": "fake",
+                "analyzer_root": str(envelope.root / "ptr_root"),
+                "testinfra_root": str(envelope.root / "testinfra_root"),
+                "keep_instrument_workspaces": True,
+                "replay": envelope.reports(CLEAN),
+            }
+        )
+        assert envelope.run() == 0
+
+        recorded_config = json.loads(
+            (envelope.artifacts / "config.json").read_text(encoding="utf-8")
+        )
+        assert recorded_config["analyzer_root"] == str(envelope.root / "ptr_root")
+        assert recorded_config["testinfra_root"] == str(
+            envelope.root / "testinfra_root"
+        )
+        assert recorded_config["keep_instrument_workspaces"] is True

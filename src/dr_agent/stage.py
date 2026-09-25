@@ -18,15 +18,6 @@ from dr_agent.config import RunConfig
 from dr_agent.envelope import ContractError, StageInput, StageOutput
 from dr_agent.runner import STAGE_ID
 
-_PASSED_THROUGH = (
-    "max_attempts_per_target",
-    "agent_timeout_s",
-    "build_timeout_s",
-    "test_timeout_s",
-    "instrument_timeout_s",
-    "test_runner",
-)
-
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -40,26 +31,34 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    output = _run(args.input)
-    output.write(args.output)
+    return run_stage(args.input, args.output)
+
+
+def run_stage(input_path: Path, output_path: Path) -> int:
+    try:
+        output = _run(input_path)
+    except Exception as error:
+        output = runner.failure(STAGE_ID, str(error))
+
+    output.write(output_path)
     return 1 if output.status == "failure" else 0
 
 
 def _run(input_path: Path) -> StageOutput:
     try:
         stage_input = StageInput.read(input_path)
-    except ContractError as error:
+    except Exception as error:
         return runner.failure(STAGE_ID, str(error))
 
     try:
-        config = _config(stage_input)
-    except (ContractError, ValueError) as error:
+        config = build_stage_config(stage_input)
+    except Exception as error:
         return runner.failure(stage_input.stage_id, str(error))
 
     return runner.execute(config, stage_id=stage_input.stage_id)
 
 
-def _config(stage_input: StageInput) -> RunConfig:
+def build_stage_config(stage_input: StageInput) -> RunConfig:
     """Describe the run the envelope is asking for.
 
     Every data path arrives absolute, so nothing here is resolved against the
@@ -72,37 +71,29 @@ def _config(stage_input: StageInput) -> RunConfig:
     if output is None:
         raise ContractError("outputs.rust_project is required by this stage")
 
-    config = stage_input.config
+    raw_config: dict[str, Any] = dict(stage_input.config)
     llm = stage_input.framework.llm
-    agent = config.get("agent")
+    if "model" not in raw_config and llm.get("model"):
+        raw_config["model"] = str(llm["model"])
 
-    return RunConfig(
-        rust_project=rust_project,
-        output=output,
-        test_package=stage_input.inputs.test_package,
-        c_project=stage_input.inputs.c_project,
-        artifacts_dir=stage_input.outputs.artifacts_dir,
-        workdir=stage_input.framework.workdir,
-        model=_text(config.get("model") or llm.get("model")),
-        replay=tuple(Path(str(name)) for name in config.get("replay", ())),
-        **(
-            {"tools": tuple(str(t) for t in config["tools"])}
-            if "tools" in config
-            else {}
-        ),
-        **(
-            {"axm_analyzer_root": Path(str(config["axm_analyzer_root"]))}
-            if "axm_analyzer_root" in config
-            else {}
-        ),
-        # Unknown config keys are ignored: the table evolves additively.
-        **({"agent": str(agent)} if agent else {}),
-        **{key: config[key] for key in _PASSED_THROUGH if key in config},
-    )
+    raw_config["rust_project"] = rust_project
+    raw_config["output"] = output
+    if stage_input.inputs.test_package is not None and "test_package" not in raw_config:
+        raw_config["test_package"] = stage_input.inputs.test_package
+    if stage_input.inputs.c_project is not None and "c_project" not in raw_config:
+        raw_config["c_project"] = stage_input.inputs.c_project
+    if (
+        stage_input.outputs.artifacts_dir is not None
+        and "artifacts_dir" not in raw_config
+    ):
+        raw_config["artifacts_dir"] = stage_input.outputs.artifacts_dir
+    if stage_input.framework.workdir is not None and "workdir" not in raw_config:
+        raw_config["workdir"] = stage_input.framework.workdir
+
+    return RunConfig.model_validate(raw_config)
 
 
-def _text(value: Any) -> str | None:
-    return None if value is None else str(value)
+_config = build_stage_config
 
 
 if __name__ == "__main__":
