@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -9,6 +9,9 @@ OUT_DIRNAME = "out"
 PROJECT_DIRNAME = "rust"
 ARTIFACTS_DIRNAME = "artifacts"
 WORK_DIRNAME = "work"
+
+AgentName = Literal["opencode", "claude-code", "claude", "antigravity", "agy", "fake"]
+TestRunnerName = Literal["testinfra", "null"]
 
 
 class RunLayout(NamedTuple):
@@ -38,7 +41,7 @@ class RunConfig(BaseModel):
     the stage from its input envelope.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="ignore")
 
     rust_project: Path
     """Input Rust project.  Never modified in place."""
@@ -49,17 +52,14 @@ class RunConfig(BaseModel):
     test_package: Path | None = None
     c_project: Path | None = None
 
-    agent_binary: str = "opencode"
+    agent: AgentName = "opencode"
     """Which `AgentBinary` implementation to drive.  See `dr_agent.agents`.
 
     Never defaults to `fake`: a stand-in that changes nothing would leave every
     occurrence in place and the run would still report success.
     """
 
-    agent_provider: str | None = None
-    """Who serves `agent_model`.  The binary's own name when unset."""
-
-    agent_model: str | None = None
+    model: str | None = None
     """Model to pin the agent binary to.  Its own default when unset.
 
     Only a model we actually passed may be reported to a caller, so this is also
@@ -90,7 +90,7 @@ class RunConfig(BaseModel):
     axm_analyzer_root: Path | None = None
     """`axm_violation_analyzer` checkout.  The vendored copy when unset."""
 
-    test_runner: str = "testinfra"
+    test_runner: TestRunnerName = "testinfra"
     """Which `TestRunner` implementation to use. 'testinfra' (default) or 'null'."""
 
     testinfra_root: Path | None = None
@@ -112,9 +112,10 @@ class RunConfig(BaseModel):
         outside it rather than inside.
         """
         places = layout(run_dir)
-        return cls(
-            output=places.project,
-            artifacts_dir=places.artifacts,
-            workdir=places.workdir,
+        raw: dict[str, Any] = {
+            "output": places.project,
+            "artifacts_dir": places.artifacts,
+            "workdir": places.workdir,
             **options,
-        )
+        }
+        return cls.model_validate(raw)

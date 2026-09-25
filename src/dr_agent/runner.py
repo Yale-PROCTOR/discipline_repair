@@ -61,7 +61,7 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
     result = run_repair(
         config,
         tools=active_tools_for(config, artifacts),
-        agent=get_agent(config.agent_binary, config.agent_model),
+        agent=get_agent(config.agent, config.model),
         tests=test_runner_for(config),
         artifacts=artifacts,
     )
@@ -161,7 +161,7 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
             output_tokens=cum.get("output_tokens", 0),
             cost_usd=cum.get("cost_usd") if cum.get("cost_usd", 0.0) > 0 else None,
         )
-        if config.agent_binary != "fake"
+        if config.agent != "fake"
         else None
     )
     return StageOutput(
@@ -173,8 +173,8 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
             artifacts_dir=evidence_dir(config),
         ),
         config_used={
-            "agent": config.agent_binary,
-            "model": config.agent_model,
+            "agent": config.agent,
+            "model": config.model,
             "max_attempts_per_target": config.max_attempts_per_target,
         },
         models=_models(config),
@@ -193,15 +193,14 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
 
 
 def _models(config: RunConfig) -> tuple[ModelInfo, ...]:
-    if config.agent_binary == "fake":
+    if config.agent == "fake":
         return ()
-    provider = config.agent_provider or config.agent_binary
-    model = config.agent_model or config.agent_binary
-    return (ModelInfo(provider=provider, model=model),)
+    model = config.model or config.agent
+    return (ModelInfo(provider=config.agent, model=model),)
 
 
 def _metadata(config: RunConfig) -> dict[str, Any]:
-    return {"agent_binary": config.agent_binary}
+    return {"agent": config.agent}
 
 
 def _report(result: RunResult) -> None:

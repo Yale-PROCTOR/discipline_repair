@@ -83,8 +83,7 @@ def _config(stage_input: StageInput) -> RunConfig:
         c_project=stage_input.inputs.c_project,
         artifacts_dir=stage_input.outputs.artifacts_dir,
         workdir=stage_input.framework.workdir,
-        agent_provider=_text(llm.get("provider")),
-        agent_model=_text(config.get("model") or llm.get("model")),
+        model=_text(config.get("model") or llm.get("model")),
         replay=tuple(Path(str(name)) for name in config.get("replay", ())),
         **(
             {"tools": tuple(str(t) for t in config["tools"])}
@@ -97,7 +96,7 @@ def _config(stage_input: StageInput) -> RunConfig:
             else {}
         ),
         # Unknown config keys are ignored: the table evolves additively.
-        **({"agent_binary": str(agent)} if agent else {}),
+        **({"agent": str(agent)} if agent else {}),
         **{key: config[key] for key in _PASSED_THROUGH if key in config},
     )
 

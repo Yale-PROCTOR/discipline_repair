@@ -30,7 +30,7 @@ mapfile -d '' project_dirs < <(find "${bench_dir}/Public-Tests" -mindepth 2 -max
 # mapfile -d '' project_dirs < <(find "${bench_dir}/synthetic" -mindepth 1 -maxdepth 1 -xtype d -print0)
 
 agent="opencode" # claude-code, opencode, or fake
-model="opencode/x-preview-f-free"
+model="opencode/muse-spark-1.3-contributor-free"
 output_root="${SCRIPT_DIR}/runs"
 postfix=""
 

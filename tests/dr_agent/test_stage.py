@@ -326,7 +326,7 @@ class TestConfigTable:
     def test_a_pinned_model_is_reported(self, envelope: Envelope) -> None:
         envelope.write(
             config={
-                "agent": "opencode",
+                "agent": "claude-code",
                 "model": "anthropic/claude-opus-4-8",
                 "replay": envelope.reports(CLEAN),
             },
@@ -339,14 +339,14 @@ class TestConfigTable:
 
         models = envelope.result().models
         assert len(models) == 1
-        assert models[0].provider == "anthropic"
+        assert models[0].provider == "claude-code"
         assert models[0].model == "anthropic/claude-opus-4-8"
 
     def test_the_framework_default_model_is_used_when_config_names_none(
         self, envelope: Envelope
     ) -> None:
         envelope.write(
-            config={"agent": "opencode", "replay": envelope.reports(CLEAN)},
+            config={"agent": "claude-code", "replay": envelope.reports(CLEAN)},
             framework={
                 "workdir": str(envelope.workdir),
                 "llm": {"provider": "anthropic", "model": "claude-opus-4-8"},

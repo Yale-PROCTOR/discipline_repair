@@ -47,21 +47,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--agent",
-        default=RunConfig.model_fields["agent_binary"].default,
+        default=RunConfig.model_fields["agent"].default,
         choices=available(),
         help="coding agent binary to drive",
     )
     parser.add_argument(
-        "--agent-model",
         "--model",
-        dest="agent_model",
         default=None,
         help="pin the agent binary to this model (default: the binary's own)",
-    )
-    parser.add_argument(
-        "--agent-provider",
-        default=None,
-        help="who serves --agent-model (default: the binary's own name)",
     )
     parser.add_argument(
         "--replay",
@@ -147,9 +140,8 @@ def _config(args: argparse.Namespace) -> RunConfig:
         rust_project=args.rust_project,
         test_package=args.test_package,
         c_project=args.c_project,
-        agent_binary=args.agent,
-        agent_model=args.agent_model,
-        agent_provider=args.agent_provider,
+        agent=args.agent,
+        model=args.model,
         max_attempts_per_target=args.max_attempts_per_target,
         replay=tuple(args.replay or ()),
         tools=tuple(args.tools),

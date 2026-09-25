@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from dr_agent.config import RunConfig, layout
+
+
+def test_run_config_defaults(tmp_path: Path) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in",
+        output=tmp_path / "out",
+    )
+    assert config.agent == "opencode"
+    assert config.model is None
+    assert config.max_attempts_per_target == 2
+    assert config.tools == ("ptr-offset",)
+    assert config.test_runner == "testinfra"
+
+
+def test_run_config_via_model_validate(tmp_path: Path) -> None:
+    raw = {
+        "rust_project": str(tmp_path / "in"),
+        "output": str(tmp_path / "out"),
+        "agent": "fake",
+        "model": "test-model-1",
+        "max_attempts_per_target": 4,
+        "unknown_extra_field": "should_be_ignored",
+    }
+    config = RunConfig.model_validate(raw)
+    assert config.agent == "fake"
+    assert config.model == "test-model-1"
+    assert config.max_attempts_per_target == 4
+
+
+def test_run_config_under(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    config = RunConfig.under(
+        run_dir,
+        rust_project=tmp_path / "in",
+        agent="fake",
+        model="test-model-2",
+        max_attempts_per_target=3,
+    )
+    places = layout(run_dir)
+    assert config.output == places.project
+    assert config.artifacts_dir == places.artifacts
+    assert config.workdir == places.workdir
+    assert config.agent == "fake"
+    assert config.model == "test-model-2"
+    assert config.max_attempts_per_target == 3
+
+
+def test_run_config_validates_agent(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="Input should be"):
+        RunConfig.model_validate(
+            {
+                "rust_project": tmp_path / "in",
+                "output": tmp_path / "out",
+                "agent": "invalid_agent",
+            }
+        )
+
+
+def test_run_config_validates_test_runner(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="Input should be"):
+        RunConfig.model_validate(
+            {
+                "rust_project": tmp_path / "in",
+                "output": tmp_path / "out",
+                "test_runner": "invalid_runner",
+            }
+        )
+
+
+def test_run_config_accepts_agent_alias_names(tmp_path: Path) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in",
+        output=tmp_path / "out",
+        agent="claude",
+    )
+    assert config.agent == "claude"
