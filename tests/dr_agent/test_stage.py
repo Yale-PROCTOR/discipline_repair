@@ -374,6 +374,8 @@ class TestConfigTable:
         assert result.usage is not None
         assert result.usage.calls == 0
         assert result.usage.input_tokens == 0
+        assert result.usage.cached_input_tokens == 0
+        assert result.usage.reasoning_tokens == 0
         assert len(result.models) == 1
 
     def test_usage_is_null_for_fake_agent(self, envelope: Envelope) -> None:

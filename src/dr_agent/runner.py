@@ -156,9 +156,11 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
     cum = result.cumulative_metrics
     usage = (
         UsageSummary(
-            calls=cum.get("tool_calls_count", 0),
+            calls=cum.get("agent_steps_count") or cum.get("tool_calls_count", 0),
             input_tokens=cum.get("input_tokens", 0),
+            cached_input_tokens=cum.get("cached_read_tokens", 0),
             output_tokens=cum.get("output_tokens", 0),
+            reasoning_tokens=cum.get("reasoning_tokens"),
             cost_usd=cum.get("cost_usd") if cum.get("cost_usd", 0.0) > 0 else None,
         )
         if config.agent != "fake"
