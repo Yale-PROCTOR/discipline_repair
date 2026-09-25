@@ -211,6 +211,44 @@ class TestTheEnvelope:
         used = run.result().config_used
         assert used["model"] == "opencode/x-preview-f-free"
 
+    def test_an_unexpected_startup_exception_still_leaves_one(
+        self, run: Run, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from dr_agent import runner
+
+        def crash(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("unexpected startup crash")
+
+        monkeypatch.setattr(runner, "execute", crash)
+        assert run.invoke(CLEAN) == 1
+
+        result = run.result()
+        assert result.status == "failure"
+        assert "unexpected startup crash" in (result.error or "")
+
+
+def test_build_cli_config(tmp_path: Path) -> None:
+    from dr_agent.main import build_cli_config, build_parser
+
+    args = build_parser().parse_args(
+        [
+            "--rust-project",
+            str(tmp_path / "in"),
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--agent",
+            "fake",
+            "--model",
+            "test-model",
+            "--max-attempts",
+            "3",
+        ]
+    )
+    config = build_cli_config(args)
+    assert config.agent == "fake"
+    assert config.model == "test-model"
+    assert config.max_attempts_per_target == 3
+
 
 class TestSilence:
     def test_a_successful_run_says_nothing(

@@ -116,10 +116,12 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     try:
-        output = runner.execute(_config(args), stage_id=runner.STAGE_ID)
-    except ValueError as error:
-        # The configuration itself was refused, so there is no run to redirect
-        # into.  An envelope is still owed, in the place one always appears.
+        config = build_cli_config(args)
+        output = runner.execute(config, stage_id=runner.STAGE_ID)
+    except Exception as error:
+        # The configuration itself was refused or an unexpected failure occurred
+        # before stream redirection.  An envelope is still owed, in the place one
+        # always appears.
         output = runner.failure(runner.STAGE_ID, str(error))
         output.write(layout(args.run_dir).artifacts / runner.OUTPUT_NAME)
 
@@ -134,7 +136,7 @@ def _exit_code(output: StageOutput) -> int:
     return 1 if output.status == "failure" else 0
 
 
-def _config(args: argparse.Namespace) -> RunConfig:
+def build_cli_config(args: argparse.Namespace) -> RunConfig:
     return RunConfig.under(
         args.run_dir,
         rust_project=args.rust_project,
@@ -151,6 +153,9 @@ def _config(args: argparse.Namespace) -> RunConfig:
         testinfra_root=args.testinfra_root,
         keep_instrument_workspaces=args.keep_instrument_workspaces,
     )
+
+
+_config = build_cli_config
 
 
 if __name__ == "__main__":
