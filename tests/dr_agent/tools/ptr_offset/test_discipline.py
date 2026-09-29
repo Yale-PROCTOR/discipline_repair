@@ -3,17 +3,19 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import override
 
 import pytest
 
 from dr_agent.models import InstrumentationReport, RepairTarget
-from dr_agent.tools.base import DisciplineTool, Span
+from dr_agent.tools.base import DisciplineTool, Instrumentation, Span
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence, PtrOffsetTool
 
 
-class DummyInstrumentation:
+class DummyInstrumentation(Instrumentation):
     name = "dummy-ptr"
 
+    @override
     def report(self, project: Path) -> InstrumentationReport:
         del project
         return InstrumentationReport()

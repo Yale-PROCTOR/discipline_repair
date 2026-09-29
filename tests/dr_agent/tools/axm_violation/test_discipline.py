@@ -3,18 +3,20 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import override
 
 from dr_agent.models import InstrumentationReport, RepairTarget
 from dr_agent.tools.axm_violation.discipline import (
     AxmViolationOccurrence,
     AxmViolationTool,
 )
-from dr_agent.tools.base import DisciplineTool, Span
+from dr_agent.tools.base import DisciplineTool, Instrumentation, Span
 
 
-class DummyInstrumentation:
+class DummyInstrumentation(Instrumentation):
     name = "dummy-axm"
 
+    @override
     def report(self, project: Path) -> InstrumentationReport:
         del project
         return InstrumentationReport()

@@ -12,8 +12,20 @@ from dr_agent.testrunner import (
     NullTestRunner,
     ScriptedTestRunner,
     TestinfraRunner,
+    TestRunner,
     default_testinfra_root,
 )
+
+
+def test_testrunner_subclasses() -> None:
+    assert issubclass(NullTestRunner, TestRunner)
+    assert issubclass(ScriptedTestRunner, TestRunner)
+    assert issubclass(TestinfraRunner, TestRunner)
+    assert isinstance(NullTestRunner(), TestRunner)
+    assert isinstance(
+        ScriptedTestRunner([TestResult(outcome=TestOutcome.PASSED)]), TestRunner
+    )
+    assert isinstance(TestinfraRunner(), TestRunner)
 
 
 def test_null_test_runner() -> None:

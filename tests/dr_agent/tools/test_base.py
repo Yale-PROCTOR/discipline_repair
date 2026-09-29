@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, override
 
 from dr_agent.models import InstrumentationReport
 from dr_agent.tools.base import (
@@ -12,20 +13,23 @@ from dr_agent.tools.base import (
 )
 
 
-class DummyTool:
+class DummyTool(DisciplineTool):
     name = "dummy"
     instructions = "Dummy instructions"
 
+    @override
     def report(self, project: Path) -> InstrumentationReport:
         del project
         return InstrumentationReport()
 
+    @override
     def scaffold_workspace(
         self, workspace: Path, *, repo_root: Path | None = None
     ) -> None:
         pass
 
-    def verification_command(self, target: object) -> str | None:
+    @override
+    def verification_command(self, target: Any) -> str | None:
         return "echo ok"
 
 
@@ -126,21 +130,24 @@ def test_normalise_path_strips_leading_dots() -> None:
     assert normalise_path(Path("./src/lib.rs")) == "src/lib.rs"
 
 
-def test_discipline_tool_protocol_conformance() -> None:
+def test_discipline_tool_subclasses() -> None:
+    assert issubclass(DummyTool, DisciplineTool)
     tool: DisciplineTool = DummyTool()
     assert tool.name == "dummy"
     assert tool.instructions == "Dummy instructions"
     assert tool.report(Path()).is_clean
 
 
-def test_instrumentation_protocol_conformance() -> None:
-    class SimpleInstrumentation:
+def test_instrumentation_subclasses() -> None:
+    class SimpleInstrumentation(Instrumentation):
         name = "simple"
 
+        @override
         def report(self, project: Path) -> InstrumentationReport:
             del project
             return InstrumentationReport()
 
+    assert issubclass(SimpleInstrumentation, Instrumentation)
     inst: Instrumentation = SimpleInstrumentation()
     assert inst.name == "simple"
     assert inst.report(Path()).is_clean

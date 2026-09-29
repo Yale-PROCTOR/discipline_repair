@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
+import abc
 import json
 import os
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, override
 
 from dr_agent.command import run_command
 from dr_agent.models import TestOutcome, TestResult
 
 
-class TestRunner(Protocol):
-    """The interface to run tests."""
+class TestRunner(abc.ABC):
+    """The base class for test oracles."""
+
+    __test__ = False
 
     name: str
 
+    @abc.abstractmethod
     def run(self, project: Path) -> TestResult:
         """Execute the test suite against a built `project`."""
-        ...
 
 
 def default_testinfra_root() -> Path:
@@ -44,13 +47,14 @@ def _extract_json_payload(text: str) -> dict[str, Any] | None:
     return None
 
 
-class NullTestRunner:
+class NullTestRunner(TestRunner):
     """Stands in until a real oracle exists.  Never reports success."""
 
     __test__ = False
 
-    name = "null"
+    name: str = "null"
 
+    @override
     def run(self, project: Path) -> TestResult:
         del project
         return TestResult(
@@ -59,12 +63,12 @@ class NullTestRunner:
         )
 
 
-class ScriptedTestRunner:
+class ScriptedTestRunner(TestRunner):
     """Returns predetermined results, for testing the loop."""
 
     __test__ = False
 
-    name = "scripted"
+    name: str = "scripted"
 
     def __init__(self, results: list[TestResult]) -> None:
         if not results:
@@ -76,6 +80,7 @@ class ScriptedTestRunner:
     def calls(self) -> int:
         return self._calls
 
+    @override
     def run(self, project: Path) -> TestResult:
         del project
         index = min(self._calls, len(self._results) - 1)
@@ -83,12 +88,12 @@ class ScriptedTestRunner:
         return self._results[index]
 
 
-class TestinfraRunner:
+class TestinfraRunner(TestRunner):
     """Runs tests via the `testinfra` CLI in its own uv environment."""
 
     __test__ = False
 
-    name = "testinfra"
+    name: str = "testinfra"
 
     def __init__(
         self,
@@ -107,6 +112,7 @@ class TestinfraRunner:
     def root(self) -> Path:
         return self._root
 
+    @override
     def run(self, project: Path) -> TestResult:
         if not self._root.exists():
             return TestResult(

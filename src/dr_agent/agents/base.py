@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Protocol, override
+from typing import Any, override
 
 from pydantic import BaseModel, ConfigDict
 
@@ -31,14 +31,14 @@ def _describe_command(cmd: Sequence[str], max_len: int = 80) -> str:
     return " ".join(parts)
 
 
-class AgentBinary(Protocol):
+class AgentBinary(abc.ABC):
     """A coding agent binary driven non-interactively."""
 
     name: str
 
+    @abc.abstractmethod
     def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
         """Invoke the agent against `workspace` and return the completed run."""
-        ...
 
 
 class AgentExecutionResult(BaseModel):
@@ -53,7 +53,7 @@ class AgentExecutionResult(BaseModel):
     error_message: str = ""
 
 
-class BaseAgentBinary(abc.ABC):
+class BaseAgentBinary(AgentBinary):
     """Abstract base class for coding agents managing prompt lifecycle."""
 
     name: str
@@ -83,6 +83,7 @@ class BaseAgentBinary(abc.ABC):
     def summarise_events(self, stdout: str) -> str:
         """Condense event stream into a one-line summary."""
 
+    @override
     def run(
         self,
         prompt: str,

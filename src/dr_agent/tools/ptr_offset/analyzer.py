@@ -13,7 +13,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, override
 
 from dr_agent.artifacts import setup_logging
 from dr_agent.command import CommandResult, run_command
@@ -21,7 +21,7 @@ from dr_agent.instrument import InstrumentationError
 from dr_agent.models import InstrumentationReport
 from dr_agent.targets import build_targets
 from dr_agent.testrunner import default_testinfra_root
-from dr_agent.tools.base import Span, normalise_path
+from dr_agent.tools.base import Instrumentation, Span, normalise_path
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
 logger = logging.getLogger(__name__)
@@ -168,7 +168,7 @@ def build_report(
     return InstrumentationReport(occurrences=tuple(occurrences))
 
 
-class PtrOffsetAnalyzer:
+class PtrOffsetAnalyzer(Instrumentation):
     """Drives the analyzer directly over a project.
 
     The tool rewrites sources in memory using VirtualFileLoader, so sources on
@@ -197,6 +197,7 @@ class PtrOffsetAnalyzer:
         self._built: str | None = None
         self._calls = 0
 
+    @override
     def report(
         self, project: Path, *, compile_only: bool = False
     ) -> InstrumentationReport:

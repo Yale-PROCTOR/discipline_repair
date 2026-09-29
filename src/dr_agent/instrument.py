@@ -4,10 +4,10 @@ import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from dr_agent.models import InstrumentationReport
-from dr_agent.tools.base import Occurrence
+from dr_agent.tools.base import Instrumentation, Occurrence
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ def load_report(path: Path) -> InstrumentationReport:
     return parse_report(json.loads(path.read_text()))
 
 
-class ReplayInstrumentation:
+class ReplayInstrumentation(Instrumentation):
     """Replays a scripted sequence of reports.
 
     Each call advances through `reports`; the final entry is returned for every
@@ -79,6 +79,7 @@ class ReplayInstrumentation:
     def calls(self) -> int:
         return self._calls
 
+    @override
     def report(self, project: Path) -> InstrumentationReport:
         index = min(self._calls, len(self._reports) - 1)
         self._calls += 1

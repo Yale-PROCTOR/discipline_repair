@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import abc
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -11,14 +12,14 @@ if TYPE_CHECKING:
     from dr_agent.models import InstrumentationReport
 
 
-class Instrumentation(Protocol):
+class Instrumentation(abc.ABC):
     """Instruments a project, exercises it, and reports concrete violation sites."""
 
     name: str
 
+    @abc.abstractmethod
     def report(self, project: Path) -> InstrumentationReport:
         """Run instrumentation over `project` and return what it observed."""
-        ...
 
 
 def normalise_path(value: Path | str) -> str:
@@ -115,22 +116,22 @@ class Occurrence(BaseModel):
         return self.span.identity()
 
 
-class DisciplineTool(Protocol):
+class DisciplineTool(abc.ABC):
     """Encapsulates tool-specific instrumentation, instructions, and scaffolding."""
 
     name: str
     instructions: str
 
+    @abc.abstractmethod
     def report(self, project: Path) -> InstrumentationReport:
         """Run analysis over `project` and return what was observed."""
-        ...
 
+    @abc.abstractmethod
     def scaffold_workspace(
         self, workspace: Path, *, repo_root: Path | None = None
     ) -> None:
         """Install tool-specific verification scripts into workspace."""
-        ...
 
+    @abc.abstractmethod
     def verification_command(self, target: Any) -> str | None:
         """Command to recommend to the LLM agent for self-verification."""
-        ...

@@ -8,11 +8,17 @@ import pytest
 
 from dr_agent.agents.base import (
     PROMPT_PLACEHOLDER,
+    AgentBinary,
     BaseAgentBinary,
     CliAgentBinary,
 )
 from dr_agent.command import CommandResult
 from dr_agent.models import AgentMetrics
+
+
+def test_agent_binary_subclasses() -> None:
+    assert issubclass(BaseAgentBinary, AgentBinary)
+    assert issubclass(CliAgentBinary, AgentBinary)
 
 
 def test_base_agent_run_lifecycle(tmp_path: Path) -> None:
