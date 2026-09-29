@@ -99,7 +99,7 @@ uv run pre-commit install --hook-type pre-commit --hook-type pre-push
 mkdir -p src/resources
 cd src/resources
 
-# install test_infrastructure
+# install test_infrastructure (or configure via PROCTOR_TESTINFRA_ROOT)
 git clone git@github.com:Yale-PROCTOR/test_infrastructure
 
 # install ptr_offset_analyzer
@@ -108,6 +108,14 @@ git clone git@github.com:Yale-PROCTOR/ptr_offset_analyzer.git
 # install axm_violation_analyzer
 git clone git@github.com:Yale-PROCTOR/axm_violation_analyzer.git
 ```
+
+Alternatively, you can point to a single local checkout of `test_infrastructure` globally across stages via the `PROCTOR_TESTINFRA_ROOT` environment variable without cloning it into `src/resources/`:
+
+```bash
+export PROCTOR_TESTINFRA_ROOT=/path/to/test_infrastructure
+```
+
+When set, `PROCTOR_TESTINFRA_ROOT` takes precedence in `default_testinfra_root()`, falling back to `src/resources/test_infrastructure` if unset.
 
 Live runs require `cargo` and `rustup` with a nightly toolchain (including `rustc-dev` and
 `llvm-tools-preview` components for compiler plugin wrappers), and the chosen agent binary

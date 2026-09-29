@@ -294,7 +294,45 @@ def test_testinfra_runner_with_vectors_and_coverage(
     ]
 
 
-def test_default_testinfra_root() -> None:
+def test_default_testinfra_root_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PROCTOR_TESTINFRA_ROOT", raising=False)
     root = default_testinfra_root()
     assert isinstance(root, Path)
     assert root.name == "test_infrastructure"
+    assert "resources" in root.parts
+
+
+def test_default_testinfra_root_empty_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROCTOR_TESTINFRA_ROOT", "   ")
+    root = default_testinfra_root()
+    assert isinstance(root, Path)
+    assert root.name == "test_infrastructure"
+    assert "resources" in root.parts
+
+
+def test_default_testinfra_root_from_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    custom_root = tmp_path / "custom_testinfra"
+    monkeypatch.setenv("PROCTOR_TESTINFRA_ROOT", str(custom_root))
+    root = default_testinfra_root()
+    assert root == custom_root
+
+
+def test_testinfra_runner_uses_env_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    custom_root = tmp_path / "custom_testinfra"
+    monkeypatch.setenv("PROCTOR_TESTINFRA_ROOT", str(custom_root))
+    runner = TestinfraRunner()
+    assert runner.root == custom_root.resolve()
+
+
+def test_testinfra_runner_explicit_root_overrides_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    custom_env = tmp_path / "env_testinfra"
+    explicit_root = tmp_path / "explicit_testinfra"
+    monkeypatch.setenv("PROCTOR_TESTINFRA_ROOT", str(custom_env))
+    runner = TestinfraRunner(root=explicit_root)
+    assert runner.root == explicit_root.resolve()

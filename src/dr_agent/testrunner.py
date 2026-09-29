@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -21,7 +22,14 @@ class TestRunner(Protocol):
 
 
 def default_testinfra_root() -> Path:
-    """The test_infrastructure checkout vendored alongside the package."""
+    """The test_infrastructure checkout location.
+
+    Checks the ``PROCTOR_TESTINFRA_ROOT`` environment variable first,
+    falling back to the vendored copy under ``src/resources/test_infrastructure``.
+    """
+    env_root = os.environ.get("PROCTOR_TESTINFRA_ROOT")
+    if env_root and env_root.strip():
+        return Path(env_root.strip())
     return Path(__file__).resolve().parent.parent / "resources" / "test_infrastructure"
 
 
