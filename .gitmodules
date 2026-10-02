@@ -1,0 +1,6 @@
+[submodule "src/resources/ptr_offset_analyzer"]
+	path = src/resources/ptr_offset_analyzer
+	url = https://github.com/Yale-PROCTOR/ptr_offset_analyzer
+[submodule "src/resources/axm_violation_analyzer"]
+	path = src/resources/axm_violation_analyzer
+	url = https://github.com/Yale-PROCTOR/axm_violation_analyzer
