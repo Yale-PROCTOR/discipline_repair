@@ -64,6 +64,7 @@ def test_axm_violation_tool_scaffolding(tmp_path: Path) -> None:
     assert os.access(script, os.X_OK)
     content = script.read_text()
     assert "axm-violation-analyzer" in content
+    assert f'DR_AGENT_REPO="${{PROCTOR_DR_AGENT_ROOT:-{tmp_path / "repo"}}}"' in content
 
 
 def test_axm_violation_tool_scaffolding_default_repo_root(tmp_path: Path) -> None:
@@ -74,7 +75,7 @@ def test_axm_violation_tool_scaffolding_default_repo_root(tmp_path: Path) -> Non
     assert script.exists()
     content = script.read_text()
     assert "axm-violation-analyzer" in content
-    match = re.search(r'DR_AGENT_REPO="([^"]+)"', content)
+    match = re.search(r'DR_AGENT_REPO="\$\{PROCTOR_DR_AGENT_ROOT:-([^"}]+)\}"', content)
     assert match is not None
     assert (Path(match.group(1)) / "pyproject.toml").is_file()
 

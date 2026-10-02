@@ -83,7 +83,7 @@ class AxmViolationTool(DisciplineTool):
 set -euo pipefail
 SCRIPT_DIR="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
 PROJECT_DIR="$(realpath "$SCRIPT_DIR/..")"
-DR_AGENT_REPO="{repo_root}"
+DR_AGENT_REPO="${{PROCTOR_DR_AGENT_ROOT:-{repo_root}}}"
 
 exec uv run --directory "$DR_AGENT_REPO" \\
     axm-violation-analyzer --rust-project "$PROJECT_DIR" "$@"

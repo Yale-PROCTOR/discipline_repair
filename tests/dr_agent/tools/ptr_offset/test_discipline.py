@@ -48,6 +48,7 @@ def test_ptr_offset_tool_scaffolding(tmp_path: Path) -> None:
     assert os.access(script, os.X_OK)
     content = script.read_text()
     assert "ptr-offset-analyzer" in content
+    assert f'DR_AGENT_REPO="${{PROCTOR_DR_AGENT_ROOT:-{tmp_path / "repo"}}}"' in content
 
 
 def test_ptr_offset_tool_scaffolding_default_repo_root(tmp_path: Path) -> None:
@@ -58,7 +59,7 @@ def test_ptr_offset_tool_scaffolding_default_repo_root(tmp_path: Path) -> None:
     assert script.exists()
     content = script.read_text()
     assert "ptr-offset-analyzer" in content
-    match = re.search(r'DR_AGENT_REPO="([^"]+)"', content)
+    match = re.search(r'DR_AGENT_REPO="\$\{PROCTOR_DR_AGENT_ROOT:-([^"}]+)\}"', content)
     assert match is not None
     assert (Path(match.group(1)) / "pyproject.toml").is_file()
 
