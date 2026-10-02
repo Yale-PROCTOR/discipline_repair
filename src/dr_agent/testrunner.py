@@ -6,7 +6,7 @@ import abc
 import json
 import os
 from pathlib import Path
-from typing import Any, override
+from typing import override
 
 from dr_agent.command import run_command
 from dr_agent.models import TestOutcome, TestResult
@@ -34,17 +34,6 @@ def default_testinfra_root() -> Path:
     if env_root and env_root.strip():
         return Path(env_root.strip())
     return Path(__file__).resolve().parent.parent / "resources" / "test_infrastructure"
-
-
-def _extract_json_payload(text: str) -> dict[str, Any] | None:
-    first_brace = text.find("{")
-    last_brace = text.rfind("}")
-    if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
-        try:
-            return json.loads(text[first_brace : last_brace + 1])
-        except json.JSONDecodeError:
-            return None
-    return None
 
 
 class NullTestRunner(TestRunner):
@@ -144,7 +133,11 @@ class TestinfraRunner(TestRunner):
                 detail=f"tests timed out after {self._timeout_s:.1f}s\n{result.output}",
             )
 
-        payload = _extract_json_payload(result.output)
+        try:
+            payload = json.loads(result.stdout.strip())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            payload = None
+
         if payload is not None:
             passed = bool(payload.get("passed", False))
             detail_lines: list[str] = []

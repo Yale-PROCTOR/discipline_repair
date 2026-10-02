@@ -99,11 +99,11 @@ def test_testinfra_runner_success(
             "successes_count": 4,
             "coverage_percent": 95.0,
         }
-        json_output = f"[INFO] test_infrastructure: running\n{json.dumps(payload)}"
         return CommandResult(
             argv=tuple(argv),
             exit_code=0,
-            stdout=json_output,
+            stdout=json.dumps(payload),
+            stderr="[INFO] test_infrastructure: running\n",
             timed_out=False,
         )
 
@@ -348,3 +348,85 @@ def test_testinfra_runner_explicit_root_overrides_env(
     monkeypatch.setenv("PROCTOR_TESTINFRA_ROOT", str(custom_env))
     runner = TestinfraRunner(root=explicit_root)
     assert runner.root == explicit_root.resolve()
+
+
+def test_testinfra_runner_noisy_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "test_infra_root"
+    root.mkdir()
+    project = tmp_path / "my_project"
+    project.mkdir()
+
+    payload = {
+        "passed": True,
+        "tests_count": 5,
+        "successes_count": 5,
+        "coverage_percent": 88.0,
+    }
+
+    # Stderr has curly braces and logs, but stdout contains clean single-line JSON
+    fake_stdout = json.dumps(payload)
+    fake_stderr = (
+        "warning: unused macro { foo: bar }\n"
+        "[INFO] test_infrastructure: config={'debug': True, 'mode': 'fast'}\n"
+    )
+
+    def fake_run_command(
+        argv: list[str],
+        cwd: Path | None = None,
+        timeout_s: float = 600.0,
+        env: dict[str, str] | None = None,
+    ) -> CommandResult:
+        del cwd, env, timeout_s
+        return CommandResult(
+            argv=tuple(argv),
+            exit_code=0,
+            stdout=fake_stdout,
+            stderr=fake_stderr,
+            timed_out=False,
+        )
+
+    monkeypatch.setattr("dr_agent.testrunner.run_command", fake_run_command)
+
+    runner = TestinfraRunner(root=root)
+    res = runner.run(project)
+
+    assert res.outcome == TestOutcome.PASSED
+    assert res.passed is True
+    assert res.tests_count == 5
+    assert res.successes_count == 5
+    assert res.coverage_percent == 88.0
+
+
+def test_testinfra_runner_non_json_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "test_infra_root"
+    root.mkdir()
+    project = tmp_path / "my_project"
+    project.mkdir()
+
+    def fake_run_command(
+        argv: list[str],
+        cwd: Path | None = None,
+        timeout_s: float = 600.0,
+        env: dict[str, str] | None = None,
+    ) -> CommandResult:
+        del cwd, env, timeout_s
+        return CommandResult(
+            argv=tuple(argv),
+            exit_code=1,
+            stdout="fatal error occurred before emitting json",
+            stderr="",
+            timed_out=False,
+        )
+
+    monkeypatch.setattr("dr_agent.testrunner.run_command", fake_run_command)
+
+    runner = TestinfraRunner(root=root)
+    res = runner.run(project)
+
+    assert res.outcome == TestOutcome.FAILED
+    assert res.passed is None
+    assert "fatal error occurred" in (res.detail or "")
