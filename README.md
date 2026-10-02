@@ -19,33 +19,53 @@ This project drives an existing coding agent binary non-interactively, once per
 iteration, and serves as the deterministic harness around it: it generates targeted
 prompts, gathers independent evidence, and authoritatively evaluates the result.
 
-## Pipeline Contract
+## Environment and Setup
 
-- **Inputs**: Rust project (**read-only**), output destination, test package, and optional C project.
-- **Deliverable**: `out/rust` (a Cargo-buildable, test-passing Rust project preserving Git history).
-- **Evidence**: `out/artifacts` (`stage_output.json`, `dr-agent.log`, `baseline.json`, `report.json`, iterations).
-- **Scratch**: `work/` (isolated staging workspace; cleaned up on completion).
-- **Console**: Strictly silent. Nothing reaches stdout/stderr; all logging and execution streams are redirected to `dr-agent.log`.
+### 1. Prerequisites
 
-It repairs **one project per invocation**. Batch corpus iteration belongs to outer orchestrators or cluster scripts.
+- **Python**: >= 3.13, managed with `uv`.
+- **Rust Toolchain**: `nightly` with `rustc-dev` and `llvm-tools-preview` components (required by analyzer compiler plugins):
+  ```bash
+  rustup toolchain install nightly --component rustc-dev llvm-tools-preview
+  ```
+- **Agent Binary** (for live runs): `opencode`, `claude-code`, or `antigravity` available on `PATH`.
 
-## Execution Lifecycle
+### 2. Workspace Installation
 
-1. **Staging**: Copy the input into an isolated staging workspace. The input project is
-   never modified in place, ensuring an agent exploring upwards cannot affect source files.
-2. **Sequential Instrumentation**: Instrument the staged project with active discipline
-   tools sequentially, run the test suite, and record concrete violation occurrences.
-3. **Target Grouping**: Group occurrences into targets -- one per enclosing function --
-   and select the next target in deterministic order.
-4. **Agent Repair**: Prompt the coding agent non-interactively to repair that target within its workspace.
-5. **Authoritative Gate Evaluation**: Evaluate the attempt across a three-stage gate:
-   - **Compiler Build**: Does `cargo build` succeed?
-   - **Test Oracle**: Does the test suite pass under `testinfra`?
-   - **Re-instrumentation**: Did the target violations decrease without introducing new violations?
-   Agent self-reports are never consulted; only independent verification decides the verdict.
-6. **Checkpoint or Rollback**: Accept and Git-checkpoint on clean verification, or roll back
-   to the prior state on rejection. Repeat per target until resolved or budget is exhausted.
-7. **Delivery**: Deliver the final verified project to the output destination.
+Clone with submodules, sync the Python environment, and install hooks:
+
+```bash
+# Initialize analyzer submodules
+git submodule update --init --recursive
+
+# Install Python dependencies and pre-commit hooks
+uv sync
+uv run pre-commit install --hook-type pre-commit --hook-type pre-push
+```
+
+### 3. Resource Setup (`./setup.sh`)
+
+Compile the analyzer crates and configure the test infrastructure.
+
+```bash
+# Standard setup (analyzers only; testinfra is resolved at PROCTOR_TESTINFRA_ROOT)
+./setup.sh
+
+# Link an existing local checkout of test_infrastructure
+./setup.sh --testinfra /path/to/test_infrastructure
+
+# Or clone a standalone copy of test_infrastructure at the pinned commit
+./setup.sh --testinfra clone
+```
+
+### 4. Environment Variables
+
+The harness respects two environment variables for system integration and portability:
+
+| Variable | Description | Default Fallback |
+| :--- | :--- | :--- |
+| `PROCTOR_TESTINFRA_ROOT` | Root directory of `test_infrastructure`. Used by both the orchestrator and generated scripts for the agent. | `src/resources/test_infrastructure` |
+| `PROCTOR_DR_AGENT_ROOT` | Root directory of `discipline_repair`. Used by generated scripts for the agent to use | Repository root resolved at scaffolding time |
 
 ## Entry Points
 
@@ -87,45 +107,37 @@ remain usable by downstream pipeline stages). Only runs that cannot complete due
 failures report `failure` with diagnostic details in `error`. The exit code is `0` unless the
 status is `failure`.
 
-## Environment and Setup
+## Pipeline Contract
 
-Python >= 3.13, managed with `uv`. The sole runtime dependency is `pydantic`.
+- **Inputs**: Rust project (**read-only**), output destination, test package, and optional C project.
+- **Deliverable**: `out/rust` (a Cargo-buildable, test-passing Rust project preserving Git history).
+- **Evidence**: `out/artifacts` (`stage_output.json`, `dr-agent.log`, `baseline.json`, `report.json`, iterations).
+- **Scratch**: `work/` (isolated staging workspace; cleaned up on completion).
+- **Console**: Strictly silent. Nothing reaches stdout/stderr; all logging and execution streams are redirected to `dr-agent.log`.
 
-```bash
-uv sync
-uv run pre-commit install --hook-type pre-commit --hook-type pre-push
+It repairs **one project per invocation**. Batch corpus iteration belongs to outer orchestrators or cluster scripts.
 
-# 1. Standard setup (analyzers only; relies on PROCTOR_TESTINFRA_ROOT for testinfra)
-./setup.sh
+## Execution Lifecycle
 
-# 2. Fetch-only setup (fetches repositories without building crates, e.g. on host before Docker build)
-./setup.sh --no-build
-
-# 3. Setup with local test_infrastructure symlink
-./setup.sh --testinfra /path/to/test_infrastructure
-
-# 4. Setup with standalone clone of test_infrastructure
-./setup.sh --testinfra clone
-```
-
-The `./setup.sh` script clones the analyzer tools at pinned commits and compiles their `instrumenter` and `runtime` crates. Passing `--no-build` fetches/checks out the pinned commits without compiling. It is also declared as the `warmup` hook in `stage.toml` for automated setup during `proctor warmup`.
-
-Alternatively, you can point to a single local checkout of `test_infrastructure` globally across stages via the `PROCTOR_TESTINFRA_ROOT` environment variable without cloning it into `src/resources/`:
-
-```bash
-export PROCTOR_TESTINFRA_ROOT=/path/to/test_infrastructure
-```
-
-When set, `PROCTOR_TESTINFRA_ROOT` takes precedence in `default_testinfra_root()`, falling back to `src/resources/test_infrastructure` if unset.
-
-Live runs require `cargo` and `rustup` with a nightly toolchain (including `rustc-dev` and
-`llvm-tools-preview` components for compiler plugin wrappers), and the chosen agent binary
-(`opencode`, `claude-code`, or `antigravity`) on `PATH`.
+1. **Staging**: Copy the input into an isolated staging workspace. The input project is
+   never modified in place, ensuring an agent exploring upwards cannot affect source files.
+2. **Sequential Instrumentation**: Instrument the staged project with active discipline
+   tools sequentially, run the test suite, and record concrete violation occurrences.
+3. **Target Grouping**: Group occurrences into targets -- one per enclosing function --
+   and select the next target in deterministic order.
+4. **Agent Repair**: Prompt the coding agent non-interactively to repair that target within its workspace.
+5. **Authoritative Gate Evaluation**: Evaluate the attempt across a three-stage gate:
+   - **Compiler Build**: Does `cargo build` succeed?
+   - **Test Oracle**: Does the test suite pass under `testinfra`?
+   - **Re-instrumentation**: Did the target violations decrease without introducing new violations?
+   Agent self-reports are never consulted; only independent verification decides the verdict.
+6. **Checkpoint or Rollback**: Accept and Git-checkpoint on clean verification, or roll back
+   to the prior state on rejection. Repeat per target until resolved or budget is exhausted.
+7. **Delivery**: Deliver the final verified project to the output destination.
 
 ## Output Layout
 
-Nothing reaches the terminal during a run; the exit code and output artifacts constitute
-the entire report:
+The only outputs are the exit code and the corresponding artifacts of the format:
 
 ```
 <run-dir>/
