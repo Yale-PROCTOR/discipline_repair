@@ -3,6 +3,7 @@ version = "0.1.0"
 description = "Repair negative pointer offsets that block conversion to safe slice indexing."
 
 exec = ["dr-stage"]
+warmup = ["bash", "setup.sh"]
 
 [requires]
 rust_project = "required"

@@ -95,19 +95,20 @@ Python >= 3.13, managed with `uv`. The sole runtime dependency is `pydantic`.
 uv sync
 uv run pre-commit install --hook-type pre-commit --hook-type pre-push
 
-# create local resources directory
-mkdir -p src/resources
-cd src/resources
+# 1. Standard setup (analyzers only; relies on PROCTOR_TESTINFRA_ROOT for testinfra)
+./setup.sh
 
-# install test_infrastructure (or configure via PROCTOR_TESTINFRA_ROOT)
-git clone git@github.com:Yale-PROCTOR/test_infrastructure
+# 2. Fetch-only setup (fetches repositories without building crates, e.g. on host before Docker build)
+./setup.sh --no-build
 
-# install ptr_offset_analyzer
-git clone git@github.com:Yale-PROCTOR/ptr_offset_analyzer.git
+# 3. Setup with local test_infrastructure symlink
+./setup.sh --testinfra /path/to/test_infrastructure
 
-# install axm_violation_analyzer
-git clone git@github.com:Yale-PROCTOR/axm_violation_analyzer.git
+# 4. Setup with standalone clone of test_infrastructure
+./setup.sh --testinfra clone
 ```
+
+The `./setup.sh` script clones the analyzer tools at pinned commits and compiles their `instrumenter` and `runtime` crates. Passing `--no-build` fetches/checks out the pinned commits without compiling. It is also declared as the `warmup` hook in `stage.toml` for automated setup during `proctor warmup`.
 
 Alternatively, you can point to a single local checkout of `test_infrastructure` globally across stages via the `PROCTOR_TESTINFRA_ROOT` environment variable without cloning it into `src/resources/`:
 
