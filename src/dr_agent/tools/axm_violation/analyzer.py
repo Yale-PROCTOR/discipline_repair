@@ -217,14 +217,14 @@ class AxmViolationAnalyzer(Instrumentation):
         root: Path | None = None,
         *,
         testinfra_root: Path | None = None,
-        test_package: Path | None = None,
+        test_vectors: Path | None = None,
         toolchain: str | None = None,
         timeout_s: float = 900.0,
         artifacts: Path | None = None,
     ) -> None:
         self._root = root if root is not None else default_root()
         self._testinfra_root = (testinfra_root or default_testinfra_root()).resolve()
-        self._test_package = test_package.resolve() if test_package else None
+        self._test_vectors = test_vectors.resolve() if test_vectors else None
         self._toolchain = toolchain
         self._timeout_s = timeout_s
         self._artifacts = artifacts
@@ -315,8 +315,8 @@ class AxmViolationAnalyzer(Instrumentation):
             "--project-dir",
             str(project.resolve()),
         ]
-        if self._test_package is not None:
-            cmd.extend(["--vectors", str(self._test_package.resolve())])
+        if self._test_vectors is not None:
+            cmd.extend(["--test-vectors", str(self._test_vectors.resolve())])
 
         return run_command(
             cmd,
@@ -525,10 +525,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="test_infrastructure checkout (default: vendored copy)",
     )
     parser.add_argument(
-        "--test-package",
+        "--test-vectors",
         type=Path,
         default=None,
-        help="optional test vectors package path for testinfra",
+        help="external test vectors for testinfra, instead of the project's own",
     )
     parser.add_argument(
         "--toolchain",
@@ -563,7 +563,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     analyzer = AxmViolationAnalyzer(
         root=args.analyzer_root,
         testinfra_root=args.testinfra_root,
-        test_package=args.test_package,
+        test_vectors=args.test_vectors,
         toolchain=args.toolchain,
         timeout_s=args.timeout_s,
         artifacts=args.artifacts_dir,

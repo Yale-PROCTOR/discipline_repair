@@ -16,10 +16,10 @@ import pytest
 from dr_agent import cargo
 from dr_agent import project as project_ops
 from dr_agent.artifacts import LOG_NAME
-from dr_agent.envelope import StageOutput
+from dr_agent.envelope import StageInput, StageOutput
 from dr_agent.models import BuildResult
 from dr_agent.runner import STAGE_VERSION
-from dr_agent.stage import main
+from dr_agent.stage import build_stage_config, main
 
 CLEAN: dict[str, Any] = {"occurrences": []}
 ONE_SITE: dict[str, Any] = {
@@ -408,3 +408,35 @@ class TestConfigTable:
             envelope.root / "testinfra_root"
         )
         assert recorded_config["keep_instrument_workspaces"] is True
+
+
+def _stage_input(tmp_path: Path, **config: object) -> StageInput:
+    return StageInput.model_validate(
+        {
+            "schema_version": 1,
+            "run_id": "r",
+            "stage_id": "discipline_repair",
+            "stage_index": 2,
+            "inputs": {
+                "rust_project": str(tmp_path / "in"),
+                "test_package": str(tmp_path / "package"),
+            },
+            "outputs": {"rust_project": str(tmp_path / "out")},
+            "config": config,
+            "framework": {},
+        }
+    )
+
+
+def test_the_envelope_test_package_is_not_used_as_vectors(tmp_path: Path) -> None:
+    config = build_stage_config(_stage_input(tmp_path))
+
+    assert config.test_vectors is None
+
+
+def test_the_stage_config_can_name_external_vectors(tmp_path: Path) -> None:
+    config = build_stage_config(
+        _stage_input(tmp_path, test_vectors=str(tmp_path / "v"))
+    )
+
+    assert config.test_vectors == tmp_path / "v"

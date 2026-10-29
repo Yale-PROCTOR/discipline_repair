@@ -94,6 +94,7 @@ def test_testinfra_runner_success(
         del cwd, env
         calls.append({"argv": argv, "timeout_s": timeout_s})
         payload = {
+            "status": "ok",
             "passed": True,
             "tests_count": 4,
             "successes_count": 4,
@@ -113,6 +114,7 @@ def test_testinfra_runner_success(
     res = runner.run(project)
 
     assert res.outcome == TestOutcome.PASSED
+    assert res.status == "ok"
     assert res.passed is True
     assert res.tests_count == 4
     assert res.successes_count == 4
@@ -151,11 +153,11 @@ def test_testinfra_runner_failure(
     ) -> CommandResult:
         del cwd, env, timeout_s
         payload = {
+            "status": "failed",
             "passed": False,
             "tests_count": 3,
             "successes_count": 2,
             "failures_count": 1,
-            "summary": "failed summary",
             "execution_error": "",
             "failing_testcases": [
                 {"name": "path_3_test", "message": "assertion failed: a == b"}
@@ -174,11 +176,11 @@ def test_testinfra_runner_failure(
     res = runner.run(project)
 
     assert res.outcome == TestOutcome.FAILED
+    assert res.status == "failed"
     assert res.passed is False
     assert res.tests_count == 3
     assert res.successes_count == 2
     assert res.failures_count == 1
-    assert res.summary == "failed summary"
     assert res.execution_error == ""
     assert len(res.failing_testcases) == 1
     assert res.failing_testcases[0]["name"] == "path_3_test"
@@ -202,7 +204,8 @@ def test_testinfra_runner_compiler_error(
     ) -> CommandResult:
         del cwd, env, timeout_s
         json_output = (
-            '{"passed": false, "tests_count": 0, "successes_count": 0, '
+            '{"status": "build_failed", "passed": false, '
+            '"tests_count": 0, "successes_count": 0, '
             '"compiler_errors": ["error[E0308]: mismatched types in lib.rs:10"]}'
         )
         return CommandResult(
@@ -218,6 +221,7 @@ def test_testinfra_runner_compiler_error(
     res = runner.run(project)
 
     assert res.outcome == TestOutcome.FAILED
+    assert res.status == "build_failed"
     assert "error[E0308]" in (res.detail or "")
 
 
@@ -275,7 +279,7 @@ def test_testinfra_runner_with_vectors_and_coverage(
         return CommandResult(
             argv=tuple(argv),
             exit_code=0,
-            stdout='{"passed": true}',
+            stdout='{"status": "ok", "passed": true}',
             timed_out=False,
         )
 
@@ -283,7 +287,7 @@ def test_testinfra_runner_with_vectors_and_coverage(
 
     runner = TestinfraRunner(
         root=root,
-        test_package=vectors,
+        test_vectors=vectors,
         coverage=True,
     )
     res = runner.run(project)
@@ -300,7 +304,7 @@ def test_testinfra_runner_with_vectors_and_coverage(
         "--project-dir",
         str(project.resolve()),
         "--json",
-        "--vectors",
+        "--test-vectors",
         str(vectors.resolve()),
         "--coverage",
     ]
@@ -359,6 +363,7 @@ def test_testinfra_runner_noisy_stderr(
     project.mkdir()
 
     payload = {
+        "status": "ok",
         "passed": True,
         "tests_count": 5,
         "successes_count": 5,
@@ -430,3 +435,152 @@ def test_testinfra_runner_non_json_fallback(
     assert res.outcome == TestOutcome.FAILED
     assert res.passed is None
     assert "fatal error occurred" in (res.detail or "")
+
+
+def test_parse_evaluation_ok() -> None:
+    from dr_agent.testrunner import parse_evaluation
+
+    res = parse_evaluation(
+        {
+            "status": "ok",
+            "passed": True,
+            "tests_count": 4,
+            "successes_count": 4,
+            "failures_count": 0,
+            "errors_count": 0,
+        }
+    )
+    assert res.outcome == TestOutcome.PASSED
+    assert res.passed is True
+    assert res.status == "ok"
+    assert res.tests_count == 4
+    assert res.successes_count == 4
+    assert res.failures_count == 0
+    assert res.errors_count == 0
+
+
+def test_parse_evaluation_failed() -> None:
+    from dr_agent.testrunner import parse_evaluation
+
+    res = parse_evaluation(
+        {
+            "status": "failed",
+            "passed": False,
+            "tests_count": 3,
+            "successes_count": 2,
+            "failures_count": 1,
+            "failing_testcases": [{"name": "test_1", "message": "assertion error"}],
+        }
+    )
+    assert res.outcome == TestOutcome.FAILED
+    assert res.passed is False
+    assert res.status == "failed"
+    assert res.tests_count == 3
+    assert res.successes_count == 2
+    assert res.failures_count == 1
+    assert len(res.failing_testcases) == 1
+    assert res.failing_testcases[0]["name"] == "test_1"
+
+
+def test_parse_evaluation_build_failed_is_one_error() -> None:
+    from dr_agent.testrunner import parse_evaluation
+
+    res = parse_evaluation(
+        {
+            "status": "build_failed",
+            "passed": False,
+            "tests_count": 0,
+            "successes_count": 0,
+            "compiler_errors": ["E0432 unresolved import", "E0425 unknown name"],
+            "execution_error": "cargo build failed",
+        }
+    )
+    assert res.outcome == TestOutcome.FAILED
+    assert res.status == "build_failed"
+    assert res.passed is False
+    assert res.errors_count == 1
+    assert res.failing_testcases == (
+        {
+            "name": "build",
+            "message": "E0432 unresolved import\nE0425 unknown name",
+            "failure": "E0432 unresolved import\nE0425 unknown name",
+        },
+    )
+
+
+def test_parse_evaluation_harness_error_is_one_error() -> None:
+    from dr_agent.testrunner import parse_evaluation
+
+    res = parse_evaluation(
+        {
+            "status": "harness_error",
+            "passed": False,
+            "tests_count": 0,
+            "successes_count": 0,
+            "execution_error": "test_vectors/ is missing",
+        }
+    )
+    assert res.outcome == TestOutcome.FAILED
+    assert res.status == "harness_error"
+    assert res.passed is False
+    assert res.errors_count == 1
+    assert res.failing_testcases == (
+        {
+            "name": "harness",
+            "message": "test_vectors/ is missing",
+            "failure": "test_vectors/ is missing",
+        },
+    )
+
+
+def test_parse_evaluation_no_tests_is_an_error() -> None:
+    from dr_agent.testrunner import parse_evaluation
+
+    res = parse_evaluation(
+        {
+            "status": "no_tests",
+            "passed": False,
+            "tests_count": 0,
+            "successes_count": 0,
+        }
+    )
+    assert res.outcome == TestOutcome.FAILED
+    assert res.status == "no_tests"
+    assert res.passed is False
+    assert res.errors_count == 1
+    assert res.blocks_acceptance is True
+    assert res.failing_testcases == (
+        {
+            "name": "no_tests",
+            "message": "the project has no test vectors",
+            "failure": "the project has no test vectors",
+        },
+    )
+
+
+def test_parse_evaluation_missing_status() -> None:
+    from dr_agent.testrunner import parse_evaluation
+
+    res = parse_evaluation({"passed": True, "tests_count": 5})
+    assert res.outcome == TestOutcome.FAILED
+    assert "testinfra result has no 'status'" in res.detail
+
+
+def test_parse_evaluation_unknown_status() -> None:
+    from dr_agent.testrunner import parse_evaluation
+
+    with pytest.raises(ValueError, match="unknown testinfra status: 'invalid'"):
+        parse_evaluation({"status": "invalid"})
+
+
+def test_parse_evaluation_preserves_warnings() -> None:
+    from dr_agent.testrunner import parse_evaluation
+
+    res = parse_evaluation(
+        {
+            "status": "ok",
+            "passed": True,
+            "warnings": ["test_vector_quality_gate: 1 vector is weak"],
+        }
+    )
+    assert res.warnings == ("test_vector_quality_gate: 1 vector is weak",)

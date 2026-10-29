@@ -90,7 +90,7 @@ def active_tools_for(
                 instrumentation = PtrOffsetAnalyzer(
                     config.analyzer_root,
                     testinfra_root=config.testinfra_root,
-                    test_package=config.test_package,
+                    test_vectors=config.test_vectors,
                     timeout_s=config.instrument_timeout_s,
                     artifacts=art_dir,
                 )
@@ -107,7 +107,7 @@ def active_tools_for(
                 instrumentation = AxmViolationAnalyzer(
                     config.axm_analyzer_root,
                     testinfra_root=config.testinfra_root,
-                    test_package=config.test_package,
+                    test_vectors=config.test_vectors,
                     timeout_s=config.instrument_timeout_s,
                     artifacts=art_dir,
                 )
@@ -118,10 +118,10 @@ def active_tools_for(
 
 
 def test_runner_for(config: RunConfig) -> TestRunner:
-    if config.test_runner == "testinfra" or config.test_package is not None:
+    if config.test_runner == "testinfra":
         return TestinfraRunner(
             root=config.testinfra_root,
-            test_package=config.test_package,
+            test_vectors=config.test_vectors,
             timeout_s=config.test_timeout_s,
         )
     return NullTestRunner()
@@ -166,6 +166,16 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
         if config.agent != "fake"
         else None
     )
+    metadata = _metadata(config)
+    tests_warnings: list[str] = []
+    for it in result.iterations:
+        if it.verdict and it.verdict.tests and it.verdict.tests.warnings:
+            for w in it.verdict.tests.warnings:
+                if w not in tests_warnings:
+                    tests_warnings.append(w)
+    if tests_warnings:
+        metadata["tests_warnings"] = tests_warnings
+
     return StageOutput(
         status="success",
         stage_id=stage_id,
@@ -190,7 +200,7 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
             **cum,
         },
         logs=(LOG_NAME,),
-        metadata=_metadata(config),
+        metadata=metadata,
     )
 
 

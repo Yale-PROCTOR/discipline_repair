@@ -8,8 +8,8 @@ warmup = ["bash", "setup.sh"]
 [requires]
 rust_project = "required"
 c_project    = "optional"
-# Optional, not required, because we do not support it yet.
-test_package = "optional"
+# The project carries its own test vectors; external ones are the `test_vectors` option.
+test_package = "unused"
 rule_set     = "unused"
 
 [produces]

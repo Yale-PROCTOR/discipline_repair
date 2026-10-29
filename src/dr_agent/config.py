@@ -49,7 +49,7 @@ class RunConfig(BaseModel):
     output: Path
     """Destination for the transformed project."""
 
-    test_package: Path | None = None
+    test_vectors: Path | None = None
     c_project: Path | None = None
 
     agent: AgentName = "opencode"

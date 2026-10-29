@@ -278,3 +278,20 @@ class TestDefaults:
         default = build_parser().get_default("agent")
         assert default != "fake"
         assert default == "opencode"
+
+
+def test_the_cli_takes_test_vectors(tmp_path: Path) -> None:
+    from dr_agent.main import build_cli_config, build_parser
+
+    args = build_parser().parse_args(
+        [
+            "--rust-project",
+            str(tmp_path / "in"),
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--test-vectors",
+            str(tmp_path / "v"),
+        ]
+    )
+
+    assert build_cli_config(args).test_vectors == tmp_path / "v"

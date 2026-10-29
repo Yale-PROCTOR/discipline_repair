@@ -298,7 +298,7 @@ def _assess(
     test_result = tests.run(workspace)
 
     after: InstrumentationReport | None
-    warnings: list[str] = []
+    warnings: list[str] = list(test_result.warnings)
     try:
         after = tool.report(workspace)
     except InstrumentationError as error:

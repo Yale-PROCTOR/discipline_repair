@@ -9,12 +9,19 @@ from dr_agent.config import RunConfig
 from dr_agent.models import (
     AgentMetrics,
     AgentRun,
+    BuildResult,
+    GateDecision,
+    GateVerdict,
     InstrumentationReport,
     IterationRecord,
     RepairTarget,
     RunResult,
+    TestOutcome,
+    TestResult,
 )
 from dr_agent.runner import _success, active_tools_for
+from dr_agent.runner import test_runner_for as runner_for
+from dr_agent.testrunner import NullTestRunner, TestinfraRunner
 from dr_agent.tools.axm_violation.discipline import AxmViolationTool
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetTool
 
@@ -161,3 +168,61 @@ def test_success_extracts_tool_calls_fallback_for_calls(tmp_path: Path) -> None:
     output = _success(config, result, stage_id="discipline_repair")
     assert output.usage is not None
     assert output.usage.calls == 3
+
+
+def test_success_surfaces_tests_warnings(tmp_path: Path) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in",
+        output=tmp_path / "out",
+        agent="fake",
+    )
+    result = RunResult(
+        baseline=InstrumentationReport(),
+        final=InstrumentationReport(),
+        iterations=(
+            IterationRecord(
+                index=1,
+                target=RepairTarget(
+                    file=Path("src/lib.rs"),
+                    function=None,
+                    occurrences=(),
+                ),
+                verdict=GateVerdict(
+                    decision=GateDecision.ACCEPT,
+                    build=BuildResult(ok=True, exit_code=0),
+                    tests=TestResult(
+                        outcome=TestOutcome.PASSED,
+                        warnings=("test_vector_quality_gate: 1 warning",),
+                    ),
+                ),
+            ),
+        ),
+    )
+    output = _success(config, result, stage_id="discipline_repair")
+    assert output.metadata.get("tests_warnings") == [
+        "test_vector_quality_gate: 1 warning"
+    ]
+
+
+def test_the_vectors_do_not_switch_the_test_runner_on(tmp_path: Path) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in",
+        output=tmp_path / "out",
+        test_runner="null",
+        test_vectors=tmp_path / "v",
+    )
+
+    assert isinstance(runner_for(config), NullTestRunner)
+
+
+def test_the_vectors_reach_testinfra(tmp_path: Path) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in",
+        output=tmp_path / "out",
+        test_vectors=tmp_path / "v",
+    )
+
+    runner = runner_for(config)
+
+    assert isinstance(runner, TestinfraRunner)
+    assert runner._test_vectors == (tmp_path / "v").resolve()

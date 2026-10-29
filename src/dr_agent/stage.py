@@ -78,8 +78,6 @@ def build_stage_config(stage_input: StageInput) -> RunConfig:
 
     raw_config["rust_project"] = rust_project
     raw_config["output"] = output
-    if stage_input.inputs.test_package is not None and "test_package" not in raw_config:
-        raw_config["test_package"] = stage_input.inputs.test_package
     if stage_input.inputs.c_project is not None and "c_project" not in raw_config:
         raw_config["c_project"] = stage_input.inputs.c_project
     if (

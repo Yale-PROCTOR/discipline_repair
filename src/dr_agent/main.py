@@ -40,7 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--test-package", type=Path, default=None, help="test package for the project"
+        "--test-vectors",
+        type=Path,
+        default=None,
+        help="external test vectors for testinfra, instead of the project's own",
     )
     parser.add_argument(
         "--c-project", type=Path, default=None, help="the original C project"
@@ -140,7 +143,7 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
     return RunConfig.under(
         args.run_dir,
         rust_project=args.rust_project,
-        test_package=args.test_package,
+        test_vectors=args.test_vectors,
         c_project=args.c_project,
         agent=args.agent,
         model=args.model,

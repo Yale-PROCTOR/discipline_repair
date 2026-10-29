@@ -97,6 +97,7 @@ class TestResult(BaseModel):
 
     outcome: TestOutcome
     detail: str = ""
+    status: str | None = None
     passed: bool | None = None
     tests_count: int | None = None
     successes_count: int | None = None
@@ -109,6 +110,7 @@ class TestResult(BaseModel):
     failing_testcases: tuple[dict[str, Any], ...] = ()
     coverage_percent: float | None = None
     coverage_summary: dict[str, Any] | None = None
+    warnings: tuple[str, ...] = ()
 
     @property
     def blocks_acceptance(self) -> bool:
