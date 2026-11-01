@@ -110,6 +110,27 @@ def deliver(workspace: Path, destination: Path) -> Path:
     return destination
 
 
+def clean_workdir(workdir: Path, preserve: Path | None = None) -> None:
+    """Sweep workdir clean, preserving `preserve` path if nested inside."""
+    if not workdir.exists():
+        return
+    preserve_resolved = preserve.resolve() if preserve is not None else None
+    for item in list(workdir.iterdir()):
+        try:
+            item_resolved = item.resolve()
+            if preserve_resolved is not None and (
+                item_resolved == preserve_resolved
+                or preserve_resolved.is_relative_to(item_resolved)
+            ):
+                continue
+            if item.is_dir() and not item.is_symlink():
+                shutil.rmtree(item, ignore_errors=True)
+            else:
+                item.unlink(missing_ok=True)
+        except Exception as error:
+            logger.warning("failed to clean up %s: %s", item, error)
+
+
 def init_checkpoint(project: Path) -> bool:
     """Initialise the undo buffer.  Returns False if git is unavailable.
 
@@ -130,16 +151,27 @@ def init_checkpoint(project: Path) -> bool:
 
 
 def _write_exclusions(project: Path) -> None:
-    """Keep the build output out of the checkpoints.
+    """Keep build output and compiler leftovers out of the checkpoints.
 
     `git add -A` will not stage an ignored path and `git clean -fd` carries no `-x`,
     so an excluded directory also survives a rollback.  This must happen before the
     baseline commit: once a path is tracked, excluding it later has no effect.
     """
+    patterns = ("/target/", "*.d", "*.o", "*.tmp")
     exclude = project / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     with exclude.open("a", encoding="utf-8") as handle:
-        handle.write("\n/target/\n")
+        handle.write("\n" + "\n".join(patterns) + "\n")
+
+    gitignore = project / ".gitignore"
+    existing = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+    existing_lines = set(existing.splitlines())
+    to_add = [p for p in patterns if p not in existing_lines]
+    if to_add:
+        with gitignore.open("a", encoding="utf-8") as handle:
+            if existing and not existing.endswith("\n"):
+                handle.write("\n")
+            handle.write("\n".join(to_add) + "\n")
 
 
 def diff(project: Path) -> str:
@@ -174,5 +206,7 @@ def revert(project: Path) -> bool:
 
 def _configure_identity(project: Path) -> None:
     """Set a local git identity so commits work without global configuration."""
-    run_command(["git", "config", "user.email", "dr-agent@localhost"], cwd=project)
-    run_command(["git", "config", "user.name", "dr-agent"], cwd=project)
+    run_command(
+        ["git", "config", "user.email", "discipline@proctor.local"], cwd=project
+    )
+    run_command(["git", "config", "user.name", "Discipline Repair Agent"], cwd=project)

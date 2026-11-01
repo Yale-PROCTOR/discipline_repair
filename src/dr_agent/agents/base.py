@@ -40,6 +40,10 @@ class AgentBinary(abc.ABC):
     def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
         """Invoke the agent against `workspace` and return the completed run."""
 
+    def teardown_workspace(self, workspace_dir: Path) -> None:
+        """Hook for agent-specific workspace teardown upon run finalization."""
+        del workspace_dir
+
 
 class AgentExecutionResult(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -60,6 +64,11 @@ class BaseAgentBinary(AgentBinary):
 
     def setup_workspace(self, workspace_dir: Path) -> None:
         """Hook for agent-specific workspace configuration (e.g. sandbox configs)."""
+        del workspace_dir
+
+    @override
+    def teardown_workspace(self, workspace_dir: Path) -> None:
+        """Hook for agent-specific workspace teardown upon run finalization."""
         del workspace_dir
 
     def get_environment(self, workspace_dir: Path) -> dict[str, str] | None:

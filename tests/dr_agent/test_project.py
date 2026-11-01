@@ -8,6 +8,7 @@ from dr_agent.command import run_command
 from dr_agent.project import (
     WorkspaceError,
     checkpoint,
+    clean_workdir,
     deliver,
     diff,
     init_checkpoint,
@@ -146,6 +147,17 @@ class TestCheckpointing:
         revert(workspace)
         assert (workspace / "src" / "lib.rs").read_text() == "// a good repair\n"
 
+    def test_checkpoint_records_configured_identity(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+
+        author = run_command(
+            ["git", "log", "-1", "--format=%an <%ae>"], cwd=workspace
+        ).stdout.strip()
+        assert author == "Discipline Repair Agent <discipline@proctor.local>"
+
 
 class TestBuildOutputExclusion:
     def test_build_output_is_never_committed(
@@ -161,6 +173,57 @@ class TestBuildOutputExclusion:
 
         tracked = run_command(["git", "ls-files"], cwd=workspace).stdout
         assert "target" not in tracked
+
+    def test_compiler_leftovers_are_in_gitignore_and_never_committed(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+
+        gitignore = (workspace / ".gitignore").read_text(encoding="utf-8")
+        assert "*.d" in gitignore
+        assert "*.o" in gitignore
+        assert "*.tmp" in gitignore
+
+        (workspace / "leftover.d").write_text("dep")
+        (workspace / "temp.o").write_text("obj")
+        (workspace / "scratch.tmp").write_text("tmp")
+        checkpoint(workspace, "add leftovers")
+
+        tracked = run_command(["git", "ls-files"], cwd=workspace).stdout
+        assert "leftover.d" not in tracked
+        assert "temp.o" not in tracked
+        assert "scratch.tmp" not in tracked
+
+
+class TestCleanWorkdir:
+    def test_clean_workdir_removes_all_entries(self, tmp_path: Path) -> None:
+        workdir = tmp_path / "work"
+        workdir.mkdir()
+        (workdir / "rust").mkdir()
+        (workdir / "rust" / "lib.rs").write_text("fn f() {}")
+        (workdir / "stray.txt").write_text("hello")
+
+        clean_workdir(workdir)
+        assert workdir.exists()
+        assert not list(workdir.iterdir())
+
+    def test_clean_workdir_preserves_nested_artifacts(self, tmp_path: Path) -> None:
+        workdir = tmp_path / "work"
+        artifacts = workdir / "artifacts"
+        artifacts.mkdir(parents=True)
+        (artifacts / "stage_output.json").write_text("{}")
+        (workdir / "rust").mkdir()
+        (workdir / "rust" / "lib.rs").write_text("fn f() {}")
+        (workdir / "stray.txt").write_text("hello")
+
+        clean_workdir(workdir, preserve=artifacts)
+        assert (artifacts / "stage_output.json").exists()
+        assert not (workdir / "rust").exists()
+        assert not (workdir / "stray.txt").exists()
+
+    def test_clean_workdir_handles_nonexistent_dir(self, tmp_path: Path) -> None:
+        clean_workdir(tmp_path / "nonexistent")
 
 
 class TestInheritedHistory:

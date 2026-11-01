@@ -54,6 +54,18 @@ def test_ensure_opencode_config(tmp_path: Path) -> None:
     assert parsed["permission"]["external_directory"]["/tmp/**"] == "allow"
 
 
+def test_opencode_teardown_workspace(tmp_path: Path) -> None:
+    agent = OpenCodeAgent()
+    config_file = tmp_path / "opencode.json"
+    dot_config = tmp_path / ".opencode.json"
+    config_file.write_text("{}", encoding="utf-8")
+    dot_config.write_text("{}", encoding="utf-8")
+
+    agent.teardown_workspace(tmp_path)
+    assert not config_file.exists()
+    assert not dot_config.exists()
+
+
 def test_opencode_is_not_given_blanket_approval(
     argv: list[list[str]], tmp_path: Path
 ) -> None:

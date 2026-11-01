@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -20,6 +21,7 @@ from dr_agent.config import RunConfig
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import (
+    AgentRun,
     BuildResult,
     InstrumentationReport,
     TestOutcome,
@@ -289,8 +291,31 @@ class TestStaging:
         assert (config.output / "src" / "lib.rs").read_text() == "// repaired\n"
         assert not (config.output / "target").exists()
 
-    def test_a_partial_run_is_still_delivered(self, config: RunConfig) -> None:
-        """A crash mid-run should leave the tree to inspect, not nothing."""
+    def test_agent_teardown_cleans_agent_configs_before_delivery(
+        self, config: RunConfig
+    ) -> None:
+        class TeardownAgent(FakeAgentBinary):
+            @override
+            def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
+                (workspace / "opencode.json").write_text("{}")
+                (workspace / "src" / "lib.rs").write_text("// repaired\n")
+                return super().run(prompt, workspace, timeout_s)
+
+            @override
+            def teardown_workspace(self, workspace_dir: Path) -> None:
+                (workspace_dir / "opencode.json").unlink(missing_ok=True)
+
+        run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=TeardownAgent(),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert (config.output / "src" / "lib.rs").read_text() == "// repaired\n"
+        assert not (config.output / "opencode.json").exists()
+
+    def test_a_failed_run_is_not_delivered(self, config: RunConfig) -> None:
+        """A crash mid-run must not deliver a broken project."""
 
         def explode(project: Path, **_: object) -> BuildResult:
             raise RuntimeError("cargo went missing")
@@ -306,7 +331,7 @@ class TestStaging:
                 agent=FakeAgentBinary(edits("// half done\n")),
                 tests=ScriptedTestRunner(PASSING),
             )
-        assert (config.output / "src" / "lib.rs").read_text() == "// half done\n"
+        assert not config.output.exists()
 
     def test_an_unusable_input_reports_itself(
         self, config: RunConfig, tmp_path: Path
@@ -343,7 +368,8 @@ class TestStaging:
                 tests=ScriptedTestRunner(PASSING),
             )
         assert len(observed) == 1
-        assert observed[0].is_relative_to(workdir)
+        assert observed[0] == workdir / "rust"
+        assert not (workdir / "rust").exists()
         assert not list(workdir.glob("dr-workspace-*"))
         assert not (config.output / "dr-workspace").exists()
 

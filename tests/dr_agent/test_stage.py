@@ -191,8 +191,27 @@ class TestPlacement:
             envelope.run()
 
         assert len(observed) == 1
-        assert observed[0].is_relative_to(envelope.workdir)
-        assert not list(envelope.workdir.glob("dr-workspace-*"))
+        assert observed[0] == envelope.workdir / "rust"
+        assert not (envelope.workdir / "rust").exists()
+
+    def test_workdir_is_swept_clean_preserving_nested_artifacts(
+        self, envelope: Envelope
+    ) -> None:
+        nested_artifacts = envelope.workdir / "artifacts"
+        nested_artifacts.mkdir(parents=True)
+        (envelope.workdir / "stray.txt").write_text("hello")
+        envelope.write(
+            outputs={
+                "rust_project": str(envelope.rust_out),
+                "rule_set": None,
+                "artifacts_dir": str(nested_artifacts),
+            },
+            config={"agent": "fake", "replay": envelope.reports(CLEAN)},
+        )
+        assert envelope.run() == 0
+        assert not (envelope.workdir / "stray.txt").exists()
+        assert not (envelope.workdir / "rust").exists()
+        assert (nested_artifacts / LOG_NAME).exists()
 
     def test_evidence_falls_back_beside_the_output(self, envelope: Envelope) -> None:
         """artifacts_dir is optional in the envelope, so we need somewhere to go."""
@@ -277,6 +296,15 @@ class TestFailure:
         envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
         assert envelope.run() == 1
         assert "no Cargo.toml" in (envelope.result().error or "")
+
+    def test_failed_stage_run_does_not_deliver_rust_project(
+        self, envelope: Envelope
+    ) -> None:
+        envelope.source.joinpath("Cargo.toml").unlink()
+        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        assert envelope.run() == 1
+        assert not envelope.rust_out.exists()
+        assert envelope.result().outputs.rust_project is None
 
     def test_a_bad_config_value_is_a_failure_not_a_crash(
         self, envelope: Envelope

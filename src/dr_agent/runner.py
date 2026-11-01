@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from dr_agent import project as project_ops
 from dr_agent.agents.registry import get_agent
 from dr_agent.artifacts import (
     LOG_NAME,
@@ -49,6 +50,9 @@ def execute(config: RunConfig, *, stage_id: str) -> StageOutput:
         except Exception as error:
             logger.exception("the run failed")
             output = failure(stage_id, f"{type(error).__name__}: {error}")
+        finally:
+            if config.workdir is not None:
+                project_ops.clean_workdir(config.workdir, preserve=artifacts.root)
 
         output.write(artifacts.path(OUTPUT_NAME))
         return output

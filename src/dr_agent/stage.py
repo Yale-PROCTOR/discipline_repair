@@ -13,6 +13,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from dr_agent import project as project_ops
 from dr_agent import runner
 from dr_agent.config import RunConfig
 from dr_agent.envelope import ContractError, StageInput, StageOutput
@@ -50,12 +51,16 @@ def _run(input_path: Path) -> StageOutput:
     except Exception as error:
         return runner.failure(STAGE_ID, str(error))
 
+    workdir = stage_input.framework.workdir
+    artifacts_dir = stage_input.outputs.artifacts_dir
     try:
         config = build_stage_config(stage_input)
+        return runner.execute(config, stage_id=stage_input.stage_id)
     except Exception as error:
         return runner.failure(stage_input.stage_id, str(error))
-
-    return runner.execute(config, stage_id=stage_input.stage_id)
+    finally:
+        if workdir is not None:
+            project_ops.clean_workdir(workdir, preserve=artifacts_dir)
 
 
 def build_stage_config(stage_input: StageInput) -> RunConfig:

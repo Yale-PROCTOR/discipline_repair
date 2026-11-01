@@ -5,7 +5,7 @@ import logging
 import shutil
 import tempfile
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from dr_agent import cargo
@@ -53,10 +53,11 @@ def run_repair(
     """
     project_ops.check_destination(config.output)
     with _staging(config) as staging:
+        workspace = staging / "rust"
+        if workspace.exists():
+            shutil.rmtree(workspace, ignore_errors=True)
         try:
-            workspace = project_ops.prepare_workspace(
-                config.rust_project, staging / "project"
-            )
+            workspace = project_ops.prepare_workspace(config.rust_project, workspace)
             checkpoints_enabled = project_ops.init_checkpoint(workspace)
             if not checkpoints_enabled:
                 logger.warning(
@@ -93,6 +94,9 @@ def run_repair(
             if artifacts is not None:
                 artifacts.write_model("baseline.json", combined_baseline)
 
+            agent.teardown_workspace(workspace)
+            project_ops.deliver(workspace, config.output)
+
             return RunResult(
                 baseline=combined_baseline,
                 final=combined_final,
@@ -100,10 +104,10 @@ def run_repair(
                 unrepaired=tuple(sorted(all_unrepaired)),
             )
         finally:
-            # Only once there is something to deliver: a failure staging the
-            # input would otherwise be reported as a missing directory.
-            if (staging / "project").exists():
-                project_ops.deliver(staging / "project", config.output)
+            with suppress(Exception):
+                agent.teardown_workspace(workspace)
+            if workspace.exists():
+                shutil.rmtree(workspace, ignore_errors=True)
 
 
 @contextmanager
@@ -115,14 +119,17 @@ def _staging(config: RunConfig) -> Iterator[Path]:
     """
     if config.workdir is not None:
         config.workdir.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix="dr-workspace-", dir=config.workdir))
+        staging = config.workdir
+        is_temp = False
     else:
         staging = Path(tempfile.mkdtemp(prefix="dr-workspace-"))
+        is_temp = True
 
     try:
         yield staging
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if is_temp:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _iterate(

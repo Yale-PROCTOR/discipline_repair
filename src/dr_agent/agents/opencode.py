@@ -47,6 +47,11 @@ class OpenCodeAgent(BaseAgentBinary):
     def setup_workspace(self, workspace_dir: Path) -> None:
         self.ensure_config(workspace_dir)
 
+    @override
+    def teardown_workspace(self, workspace_dir: Path) -> None:
+        (workspace_dir / "opencode.json").unlink(missing_ok=True)
+        (workspace_dir / ".opencode.json").unlink(missing_ok=True)
+
     @classmethod
     def ensure_config(cls, workspace_dir: Path) -> None:
         """Ensure sandbox permissions config exists in workspace."""
