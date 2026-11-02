@@ -46,9 +46,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="external test vectors for testinfra, instead of the project's own",
     )
     parser.add_argument(
-        "--c-project", type=Path, default=None, help="the original C project"
-    )
-    parser.add_argument(
         "--agent",
         default=RunConfig.model_fields["agent"].default,
         choices=available(),
@@ -144,7 +141,6 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         args.run_dir,
         rust_project=args.rust_project,
         test_vectors=args.test_vectors,
-        c_project=args.c_project,
         agent=args.agent,
         model=args.model,
         max_attempts_per_target=args.max_attempts_per_target,

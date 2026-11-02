@@ -77,14 +77,8 @@ def build_stage_config(stage_input: StageInput) -> RunConfig:
         raise ContractError("outputs.rust_project is required by this stage")
 
     raw_config: dict[str, Any] = dict(stage_input.config)
-    llm = stage_input.framework.llm
-    if "model" not in raw_config and llm.get("model"):
-        raw_config["model"] = str(llm["model"])
-
     raw_config["rust_project"] = rust_project
     raw_config["output"] = output
-    if stage_input.inputs.c_project is not None and "c_project" not in raw_config:
-        raw_config["c_project"] = stage_input.inputs.c_project
     if (
         stage_input.outputs.artifacts_dir is not None
         and "artifacts_dir" not in raw_config

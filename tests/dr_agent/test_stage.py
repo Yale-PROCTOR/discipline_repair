@@ -370,9 +370,10 @@ class TestConfigTable:
         assert models[0].provider == "claude-code"
         assert models[0].model == "anthropic/claude-opus-4-8"
 
-    def test_the_framework_default_model_is_used_when_config_names_none(
+    def test_framework_llm_is_ignored_when_config_model_unset(
         self, envelope: Envelope
     ) -> None:
+        """The model comes from the stage config only; framework.llm is not consumed."""
         envelope.write(
             config={"agent": "claude-code", "replay": envelope.reports(CLEAN)},
             framework={
@@ -381,7 +382,7 @@ class TestConfigTable:
             },
         )
         envelope.run()
-        assert envelope.result().models[0].model == "claude-opus-4-8"
+        assert envelope.result().models[0].model == "claude-code"
 
     def test_an_unpinned_model_falls_back_to_agent_binary(
         self, envelope: Envelope
@@ -468,3 +469,16 @@ def test_the_stage_config_can_name_external_vectors(tmp_path: Path) -> None:
     )
 
     assert config.test_vectors == tmp_path / "v"
+
+
+def test_inputs_c_project_is_ignored_by_stage_config(tmp_path: Path) -> None:
+    stage_input = _stage_input(tmp_path)
+    stage_input = stage_input.model_copy(
+        update={
+            "inputs": stage_input.inputs.model_copy(
+                update={"c_project": tmp_path / "c"}
+            )
+        }
+    )
+    config = build_stage_config(stage_input)
+    assert not hasattr(config, "c_project")

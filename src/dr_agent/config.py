@@ -50,7 +50,6 @@ class RunConfig(BaseModel):
     """Destination for the transformed project."""
 
     test_vectors: Path | None = None
-    c_project: Path | None = None
 
     agent: AgentName = "opencode"
     """Which `AgentBinary` implementation to drive.  See `dr_agent.agents`.
