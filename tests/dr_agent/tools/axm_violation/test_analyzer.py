@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,7 @@ import dr_agent.tools.axm_violation.analyzer as analyzer_mod
 from dr_agent.command import CommandResult
 from dr_agent.instrument import InstrumentationError
 from dr_agent.tools.axm_violation.analyzer import (
+    LOG_NAME,
     AxmViolationAnalyzer,
     build_report,
     enclosing_function,
@@ -57,6 +59,56 @@ def record(
     }
 
 
+def nested_record(
+    line: int,
+    col: int,
+    access: str = "read",
+    by_file: str = "src/main.rs",
+    by_line: int = 20,
+    by_col: int = 5,
+    tag_name: str = "q",
+    by_tag_name: str = "p",
+    bt: str = BACKTRACE,
+) -> dict[str, object]:
+    return {
+        "tag": {
+            "metadata": {
+                "name": tag_name,
+                "site": {
+                    "file": "src/main.rs",
+                    "line": 4,
+                    "column": 24,
+                    "backtrace": bt,
+                },
+            }
+        },
+        "access": access,
+        "site": {
+            "file": "src/main.rs",
+            "line": line,
+            "column": col,
+            "backtrace": bt,
+        },
+        "by_tag": {
+            "metadata": {
+                "name": by_tag_name,
+                "site": {
+                    "file": by_file,
+                    "line": by_line,
+                    "column": by_col,
+                    "backtrace": bt,
+                },
+            }
+        },
+        "by_site": {
+            "file": by_file,
+            "line": by_line,
+            "column": by_col,
+            "backtrace": bt,
+        },
+    }
+
+
 class TestParseLog:
     def test_reads_one_record_per_line(self) -> None:
         text = "\n".join(json.dumps(record(26, 26)) for _ in range(3))
@@ -66,6 +118,7 @@ class TestParseLog:
         assert len(parse_log(f"\n{json.dumps(record(26, 26))}\n\n")) == 1
 
     def test_an_unreadable_line_does_not_lose_the_rest(self) -> None:
+        """The log is appended to as the program runs and can be cut short."""
         text = f'{json.dumps(record(26, 26))}\n{{"file": "src/ma\n'
         assert len(parse_log(text)) == 1
 
@@ -74,16 +127,26 @@ class TestParseLog:
 
 
 class TestEnclosingFunction:
-    def test_recovers_symbol_reporting_the_site(self) -> None:
+    def test_the_frame_at_the_site_names_the_function(self) -> None:
         assert (
             enclosing_function(BACKTRACE, file="src/main.rs", line=26, column=26)
             == "process"
         )
 
-    def test_returns_none_when_no_frame_matches(self) -> None:
+    def test_a_site_at_another_location_picks_its_own_frame(self) -> None:
         assert (
-            enclosing_function(BACKTRACE, file="src/main.rs", line=99, column=1) is None
+            enclosing_function(BACKTRACE, file="src/main.rs", line=50, column=25)
+            == "main"
         )
+
+    def test_an_unmatched_location_is_not_guessed(self) -> None:
+        """A wrong attribution would merge two sites under one key."""
+        assert (
+            enclosing_function(BACKTRACE, file="src/main.rs", line=1, column=1) is None
+        )
+
+    def test_an_empty_backtrace_is_not_an_error(self) -> None:
+        assert enclosing_function("", file="src/main.rs", line=26, column=26) is None
 
     def test_closure_suffixes_are_stripped(self) -> None:
         bt = (
@@ -96,21 +159,43 @@ class TestEnclosingFunction:
 
 
 class TestBuildReport:
-    def test_aggregates_multiple_hits_on_same_site(self) -> None:
-        records = [record(26, 26), record(26, 26), record(30, 10)]
-        report = build_report(records)
-        assert len(report.occurrences) == 2
+    def test_hits_are_counted_per_site(self) -> None:
+        """The tool logs a line per dynamic hit, not per site."""
+        report = build_report([record(26, 26)] * 32)
+        assert len(report.occurrences) == 1
+        assert report.occurrences[0].extra["hits"] == 32
 
-        first = report.occurrences[0]
-        assert isinstance(first, AxmViolationOccurrence)
-        assert first.span.line == 26
-        assert first.extra["hits"] == 2
-        assert first.access == "read"
-        assert first.by_site == "src/main.rs:20:5"
+    def test_pristine_source_lines_are_preserved(self) -> None:
+        report = build_report([record(26, 26)])
+        assert report.occurrences[0].span.line == 26
 
-        second = report.occurrences[1]
-        assert second.span.line == 30
-        assert second.extra["hits"] == 1
+    def test_absolute_paths_are_made_relative_to_the_project(self) -> None:
+        raw = record(26, 26) | {"file": "/tmp/staged/src/main.rs"}
+        report = build_report([raw], root=Path("/tmp/staged"))
+        assert report.occurrences[0].file == Path("src/main.rs")
+
+    def test_the_function_comes_from_the_backtrace(self) -> None:
+        report = build_report([record(26, 26)])
+        assert report.occurrences[0].function == "process"
+
+    def test_sites_are_ordered_positionally(self) -> None:
+        """The tool does not order its output; prompts must be reproducible."""
+        report = build_report([record(50, 25), record(26, 26), record(30, 13)])
+        assert [o.span.line for o in report.occurrences] == [26, 30, 50]
+
+    def test_sites_sharing_a_function_and_column_get_distinct_ordinals(self) -> None:
+        bt = BACKTRACE.replace(":26:26", ":30:26")
+        report = build_report([record(26, 26), record(30, 26, bt=bt)])
+        assert [o.ordinal for o in report.occurrences] == [0, 1]
+        assert len({o.key() for o in report.occurrences}) == 2
+
+    def test_a_record_without_a_location_is_skipped(self) -> None:
+        report = build_report([{"file": "src/main.rs"}, record(26, 26)])
+        assert len(report.occurrences) == 1
+
+    def test_the_backtrace_is_not_carried_into_the_prompt(self) -> None:
+        """`prompts` renders every extra, and a backtrace per site would swamp it."""
+        assert set(build_report([record(26, 26)]).occurrences[0].extra) == {"hits"}
 
     def test_parses_combined_site_field(self) -> None:
         records = [
@@ -130,187 +215,460 @@ class TestBuildReport:
         assert occ.span.column == 12
         assert occ.access == "write"
 
-    def test_skips_invalid_record_without_crashing(self) -> None:
-        records = [{"foo": "bar"}, record(26, 26)]
-        report = build_report(records)
+    def test_parses_nested_dict_site_and_by_site(self) -> None:
+        raw = nested_record(26, 26, access="write", by_line=20, by_col=5)
+        report = build_report([raw], root=Path("/tmp/staged"))
         assert len(report.occurrences) == 1
+        occ = report.occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.span.line == 26
+        assert occ.span.column == 26
+        assert occ.access == "write"
+        assert occ.by_site == "src/main.rs:20:5"
+        assert occ.function == "process"
 
-    def test_formats_report_output(self) -> None:
-        records = [record(26, 26)]
-        report = build_report(records)
-        formatted = format_report(report)
-        assert "AXM Violation Report: 1 occurrence(s)" in formatted
-        assert "access: read" in formatted
-        assert "by: src/main.rs:20:5" in formatted
+    def test_nested_dict_formats_by_site_with_line_only_or_file_only(self) -> None:
+        raw_line_only = {
+            "site": {"file": "src/main.rs", "line": 10, "column": 2},
+            "by_site": {"file": "src/main.rs", "line": 5},
+        }
+        report = build_report([raw_line_only])
+        occ = report.occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.by_site == "src/main.rs:5"
 
-    def test_formats_empty_report(self) -> None:
-        report = build_report([])
-        assert "All AXM violations resolved!" in format_report(report)
-        assert "resolved! (0 occurrences)" in format_report(report, function="foo")
+        raw_file_only = {
+            "site": {"file": "src/main.rs", "line": 10, "column": 2},
+            "by_site": {"file": "src/main.rs"},
+        }
+        report = build_report([raw_file_only])
+        occ2 = report.occurrences[0]
+        assert isinstance(occ2, AxmViolationOccurrence)
+        assert occ2.by_site == "src/main.rs"
 
 
-class FakeHarness:
-    """Simulates rustc/cargo/testinfra execution for analyzer tests."""
+class FakeTool:
+    """Stands in for the analyzer binary, reproducing what it does to a tree."""
 
-    def __init__(self, tmp_path: Path) -> None:
-        self.tmp_path = tmp_path
-        self.commands: list[list[str]] = []
-        self.envs: list[Mapping[str, str] | None] = []
-        self.compile_ok = True
-        self.test_ok = True
-        self.records_to_log: list[dict[str, object]] = []
+    def __init__(
+        self,
+        *,
+        records: Sequence[Mapping[str, object]] = (),
+        build_exit: int = 0,
+        run_exit: int = 0,
+        tool_build_exit: int = 0,
+    ) -> None:
+        self._records = list(records)
+        self._build_exit = build_exit
+        self._run_exit = run_exit
+        self._tool_build_exit = tool_build_exit
+        self.calls: list[tuple[tuple[str, ...], Path | None, dict[str, str]]] = []
 
     def __call__(
         self,
         argv: Sequence[str],
         *,
-        cwd: Path,
-        env: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
         timeout_s: float | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> CommandResult:
-        del cwd, timeout_s
-        self.commands.append(list(argv))
-        self.envs.append(env)
+        del timeout_s
+        args = tuple(argv)
+        env_dict = dict(env or {})
+        self.calls.append((args, cwd, env_dict))
 
-        # 1. Building the instrumenter / runtime tools
+        # Tool subpackage builds (instrumenter / runtime)
         if (
-            len(argv) >= 2
-            and argv[0] == "cargo"
-            and argv[1] == "build"
-            and ("instrumenter" in str(argv) or "runtime" in str(argv))
+            len(args) >= 2
+            and args[0] == "cargo"
+            and args[1] == "build"
+            and ("instrumenter" in str(args) or "runtime" in str(args))
         ):
-            return CommandResult(argv=tuple(argv), exit_code=0, stdout="", stderr="")
-
-        # 2. Phase A: compile target project
-        if len(argv) >= 2 and argv[0] == "cargo" and argv[1] == "build":
-            if not self.compile_ok:
+            if self._tool_build_exit != 0:
                 return CommandResult(
-                    argv=tuple(argv),
-                    exit_code=101,
-                    stdout="",
-                    stderr="cargo build error",
+                    argv=args, exit_code=self._tool_build_exit, stderr="build failed"
                 )
-            return CommandResult(
-                argv=tuple(argv), exit_code=0, stdout="Compiling...", stderr=""
-            )
+            return CommandResult(argv=args, exit_code=0)
 
-        # 3. Phase B: test execution
-        if any("testinfra" in arg for arg in argv):
-            if not self.test_ok:
+        # Phase A (Cargo build under RUSTC_WORKSPACE_WRAPPER)
+        if args[:2] == ("cargo", "build") and "RUSTC_WORKSPACE_WRAPPER" in env_dict:
+            if self._build_exit != 0:
                 return CommandResult(
-                    argv=tuple(argv), exit_code=1, stdout="", stderr="tests failed"
+                    argv=args, exit_code=self._build_exit, stderr="build failed"
                 )
-            if env and "ANALYZER_LOG_FILE" in env:
-                log_file = Path(env["ANALYZER_LOG_FILE"])
+            target_dir_str = env_dict.get("CARGO_TARGET_DIR")
+            if target_dir_str:
+                debug_dir = Path(target_dir_str) / "debug"
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                (debug_dir / "demo").touch()
+                (debug_dir / "libdemo.rlib").touch()
+            return CommandResult(argv=args, exit_code=0)
+
+        # Phase B (testinfra run or exercise run)
+        if "testinfra" in args or (len(args) >= 2 and args[1] == "run"):
+            if self._run_exit == 0 and self._records:
+                log_path_str = env_dict.get("ANALYZER_LOG_FILE")
+                if log_path_str:
+                    log_file = Path(log_path_str)
+                else:
+                    assert cwd is not None
+                    log_file = cwd / LOG_NAME
                 log_file.parent.mkdir(parents=True, exist_ok=True)
-                lines = [json.dumps(r) for r in self.records_to_log]
-                log_file.write_text("\n".join(lines), encoding="utf-8")
+                log_file.write_text(
+                    "".join(json.dumps(r) + "\n" for r in self._records)
+                )
             return CommandResult(
-                argv=tuple(argv), exit_code=0, stdout="All tests passed", stderr=""
+                argv=args,
+                exit_code=self._run_exit,
+                stderr="run failed" if self._run_exit != 0 else "",
             )
 
-        return CommandResult(argv=tuple(argv), exit_code=0, stdout="", stderr="")
+        return CommandResult(argv=args, exit_code=0)
+
+    def phase(self, name: str) -> tuple[tuple[str, ...], Path | None, dict[str, str]]:
+        if name == "build":
+            return next(
+                call for call in self.calls if "RUSTC_WORKSPACE_WRAPPER" in call[2]
+            )
+        if name == "run":
+            return next(call for call in self.calls if "ANALYZER_LOG_FILE" in call[2])
+        for call in self.calls:
+            if name in call[0]:
+                return call
+        raise KeyError(f"no phase matching {name}")
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A crate shaped like the analyzer's obstacles: build.rs, a pin, stale output."""
+    root = tmp_path / "input"
+    (root / "src").mkdir(parents=True)
+    (root / "Cargo.toml").write_text('[package]\nname = "demo"\n')
+    (root / "src" / "main.rs").write_text(
+        "fn main() {}\nunsafe fn walk(p: *mut u8) { *p = 1; }\n"
+    )
+    (root / "build.rs").write_text("fn main() {}\n")
+    (root / "rust-toolchain").write_text("nightly-2025-06-23")
+    (root / "target").mkdir()
+    (root / "target" / "stale.rs").write_text("junk")
+    return root
+
+
+@pytest.fixture
+def tool(monkeypatch: pytest.MonkeyPatch) -> FakeTool:
+    fake = FakeTool(records=[record(2, 35)])
+    monkeypatch.setattr(analyzer_mod, "run_command", fake)
+    return fake
 
 
 class TestAxmViolationAnalyzer:
+    def test_the_project_is_never_modified(self, project: Path, tool: FakeTool) -> None:
+        before = (project / "src" / "main.rs").read_text()
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        assert (project / "src" / "main.rs").read_text() == before
+        assert (project / "build.rs").exists()
+
+    def test_cargo_target_dir_is_set_for_instrumented_build(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        env = tool.phase("build")[2]
+        expected_target = str(project.resolve() / "target" / "instrumented")
+        assert env["CARGO_TARGET_DIR"] == expected_target
+
+    def test_the_environment_is_inherited_not_replaced(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        env = tool.phase("build")[2]
+        assert "PATH" in env
+        assert env["RUSTUP_TOOLCHAIN"] == "nightly-2025-06-23"
+        assert "libruntime.rlib" in env["RUSTFLAGS"]
+        assert "-C instrument-coverage" in env["RUSTFLAGS"]
+        assert "RUSTC_WORKSPACE_WRAPPER" in env
+        assert "CARGO_TARGET_DIR" in env
+        assert "LLVM_PROFILE_FILE" in env
+
+    def test_the_exercise_pass_sets_analyzer_log_file(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        env = tool.phase("run")[2]
+        assert "ANALYZER_LOG_FILE" in env
+
     def test_compile_only_skips_dynamic_phase(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, project: Path, tool: FakeTool
     ) -> None:
-        harness = FakeHarness(tmp_path)
-        monkeypatch.setattr(analyzer_mod, "run_command", harness)
-
-        project = tmp_path / "project"
-        project.mkdir()
-        (project / "Cargo.toml").write_text("[package]\nname = 'test'")
-
-        analyzer = AxmViolationAnalyzer(root=tmp_path / "analyzer")
+        analyzer = AxmViolationAnalyzer(Path("/opt/analyzer"))
         report = analyzer.report(project, compile_only=True)
-
         assert report.is_clean
-        # Only cargo build calls, no testinfra
-        assert not any("testinfra" in " ".join(cmd) for cmd in harness.commands)
+        assert not any("testinfra" in " ".join(call[0]) for call in tool.calls)
 
-    def test_reports_occurrences_from_log(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_a_failing_program_is_an_error(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        harness = FakeHarness(tmp_path)
-        harness.records_to_log = [record(26, 26), record(26, 26)]
-        monkeypatch.setattr(analyzer_mod, "run_command", harness)
-
-        project = tmp_path / "project"
-        project.mkdir()
-        (project / "Cargo.toml").write_text("[package]\nname = 'test'")
-
-        analyzer = AxmViolationAnalyzer(root=tmp_path / "analyzer")
-        report = analyzer.report(project)
-
-        assert len(report.occurrences) == 1
-        assert report.occurrences[0].extra["hits"] == 2
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(run_exit=101))
+        with pytest.raises(
+            InstrumentationError, match="instrumented test execution failed"
+        ):
+            AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
 
     def test_compile_failure_raises_instrumentation_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        harness = FakeHarness(tmp_path)
-        harness.compile_ok = False
-        monkeypatch.setattr(analyzer_mod, "run_command", harness)
-
-        project = tmp_path / "project"
-        project.mkdir()
-        (project / "Cargo.toml").write_text("[package]\nname = 'test'")
-
-        analyzer = AxmViolationAnalyzer(root=tmp_path / "analyzer")
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(build_exit=101))
         with pytest.raises(
             InstrumentationError, match="instrumented compilation failed"
         ):
-            analyzer.report(project)
+            AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
 
-    def test_sets_target_dir_isolation_in_env(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_no_log_after_a_successful_run_is_a_clean_report(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        harness = FakeHarness(tmp_path)
-        monkeypatch.setattr(analyzer_mod, "run_command", harness)
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
+        assert AxmViolationAnalyzer(Path("/opt/analyzer")).report(project).is_clean
 
-        project = tmp_path / "project"
-        project.mkdir()
-        (project / "Cargo.toml").write_text("[package]\nname = 'test'")
+    def test_the_tool_is_built_once_across_calls(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        instrumentation = AxmViolationAnalyzer(Path("/opt/analyzer"))
+        instrumentation.report(project)
+        instrumentation.report(project)
+        # 2 packages (instrumenter + runtime) built once
+        tool_builds = sum(
+            1
+            for call in tool.calls
+            if call[0][:2] == ("cargo", "build")
+            and "RUSTC_WORKSPACE_WRAPPER" not in call[2]
+        )
+        assert tool_builds == 2
 
-        analyzer = AxmViolationAnalyzer(root=tmp_path / "analyzer")
-        analyzer.report(project, compile_only=True)
+    def test_a_broken_tool_build_is_an_error(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def failing(argv: Sequence[str], **_: object) -> CommandResult:
+            return CommandResult(argv=tuple(argv), exit_code=101, stderr="no rustc-dev")
 
-        # Check cargo build environment
-        compile_env = harness.envs[2]
-        assert compile_env is not None
-        assert "target/instrumented" in compile_env["CARGO_TARGET_DIR"]
-        assert "instrumenter" in compile_env["RUSTC_WORKSPACE_WRAPPER"]
+        monkeypatch.setattr(analyzer_mod, "run_command", failing)
+        with pytest.raises(InstrumentationError, match="could not build"):
+            AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+
+    def test_the_raw_log_is_copied_out_before_the_tree_is_discarded(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        kept = tmp_path / "instrument"
+        AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
+        assert (kept / "001" / LOG_NAME).read_text().count("\n") == 1
+
+    def test_a_failed_run_still_leaves_its_output(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(run_exit=101))
+        kept = tmp_path / "instrument"
+        with pytest.raises(InstrumentationError):
+            AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
+        assert (kept / "001" / "run.out").exists()
+
+    def test_reports_occurrences_from_nested_log(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        records = [nested_record(26, 26), nested_record(26, 26)]
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=records))
+        report = AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        assert len(report.occurrences) == 1
+        assert report.occurrences[0].extra["hits"] == 2
 
 
-class TestMain:
-    def test_help_invocation(self) -> None:
+class TestCli:
+    def test_cli_outputs_json_to_stdout(
+        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = analyzer_mod.main(["--rust-project", str(project), "--json"])
+        assert exit_code == 0
+        captured = capsys.readouterr()
+        assert "occurrences" in captured.out
+
+    def test_cli_outputs_json_to_file(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        out_file = tmp_path / "report.json"
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "-o", str(out_file)]
+        )
+        assert exit_code == 0
+        assert out_file.exists()
+        assert "occurrences" in out_file.read_text()
+
+    def test_cli_error_returns_non_zero(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def failing(argv: Sequence[str], **_: object) -> CommandResult:
+            return CommandResult(argv=tuple(argv), exit_code=101, stderr="failed")
+
+        monkeypatch.setattr(analyzer_mod, "run_command", failing)
+        exit_code = analyzer_mod.main(["--rust-project", str(project)])
+        assert exit_code == 1
+
+    def test_cli_compile_only_flag(self, project: Path, tool: FakeTool) -> None:
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--compile-only"]
+        )
+        assert exit_code == 0
+        assert tool.calls[-1][0][:2] == ("cargo", "build")
+
+    def test_cli_analyzer_root_custom_path(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "custom_analyzer"
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--analyzer-root", str(root)]
+        )
+        assert exit_code == 0
+        assert tool.calls[0][1] == root
+
+    def test_cli_toolchain_override(self, project: Path, tool: FakeTool) -> None:
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--toolchain", "nightly-2024-05-01"]
+        )
+        assert exit_code == 0
+        assert tool.calls[-1][2]["RUSTUP_TOOLCHAIN"] == "nightly-2024-05-01"
+
+    def test_cli_timeout_s_passed_to_runner(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured_timeouts: list[float | None] = []
+
+        def capture_timeout(argv: Sequence[str], **kwargs: Any) -> CommandResult:
+            captured_timeouts.append(kwargs.get("timeout_s"))
+            env = kwargs.get("env") or {}
+            target_dir_str = env.get("CARGO_TARGET_DIR")
+            if target_dir_str:
+                debug_dir = Path(target_dir_str) / "debug"
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                (debug_dir / "demo").touch()
+            return CommandResult(argv=tuple(argv), exit_code=0)
+
+        monkeypatch.setattr(analyzer_mod, "run_command", capture_timeout)
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--timeout-s", "45.0"]
+        )
+        assert exit_code == 0
+        assert 45.0 in captured_timeouts
+
+    def test_cli_artifacts_dir_stores_outputs(
+        self, project: Path, tool: FakeTool, tmp_path: Path
+    ) -> None:
+        artifacts_dir = tmp_path / "artifacts"
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--artifacts-dir", str(artifacts_dir)]
+        )
+        assert exit_code == 0
+        assert (artifacts_dir / "001" / "run.out").exists()
+
+    def test_cli_json_flag_outputs_json(
+        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = analyzer_mod.main(["--rust-project", str(project), "--json"])
+        assert exit_code == 0
+        captured = capsys.readouterr().out
+        parsed = json.loads(captured)
+        assert "occurrences" in parsed
+
+    def test_cli_default_outputs_summary(
+        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = analyzer_mod.main(["--rust-project", str(project)])
+        assert exit_code == 0
+        captured = capsys.readouterr().out
+        assert "AXM Violation Report" in captured
+        assert "Function: src/main.rs::<unknown function>" in captured
+
+    def test_cli_function_filter(
+        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "-f", "nonexistent_fn"]
+        )
+        assert exit_code == 0
+        captured = capsys.readouterr().out
+        assert "All AXM violations in function `nonexistent_fn` resolved!" in captured
+
+    def test_cli_help(self) -> None:
         with pytest.raises(SystemExit) as exc:
             analyzer_mod.main(["--help"])
         assert exc.value.code == 0
 
-    def test_cli_compile_only_execution(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        harness = FakeHarness(tmp_path)
-        monkeypatch.setattr(analyzer_mod, "run_command", harness)
 
-        project = tmp_path / "project"
-        project.mkdir()
-        (project / "Cargo.toml").write_text("[package]\nname = 'test'")
+class TestFormatReport:
+    def test_format_report_clean(self) -> None:
+        report = analyzer_mod.InstrumentationReport()
+        assert format_report(report) == "All AXM violations resolved! (0 occurrences)"
 
-        output_json = tmp_path / "report.json"
-        exit_code = analyzer_mod.main(
-            [
-                "--rust-project",
-                str(project),
-                "--compile-only",
-                "--output",
-                str(output_json),
-            ]
+    def test_format_report_grouped_by_function(self) -> None:
+        bt2 = BACKTRACE.replace("26:26", "30:10")
+        records = [
+            record(26, 26, access="read"),
+            record(30, 10, access="write", bt=bt2),
+        ]
+        report = build_report(records, root=Path("/tmp/staged"))
+        formatted = format_report(report)
+        assert "AXM Violation Report: 2 occurrence(s) across 1 function(s)" in formatted
+        assert "Function: src/main.rs::process (2 occurrence(s)):" in formatted
+        assert "Line 26, Col 26 | access: read" in formatted
+        assert "Line 30, Col 10 | access: write" in formatted
+
+    def test_format_report_filtered_function_with_occurrences(self) -> None:
+        records = [
+            record(26, 26, access="read"),
+            record(50, 25, access="write"),
+        ]
+        report = build_report(records, root=Path("/tmp/staged"))
+        formatted = format_report(report, function="process")
+        assert (
+            "AXM Violation Report for function `process`: 1 occurrence(s)" in formatted
         )
-        assert exit_code == 0
-        assert output_json.exists()
-        loaded = json.loads(output_json.read_text())
-        assert loaded["occurrences"] == []
+        assert "Function: src/main.rs::process (1 occurrence(s)):" in formatted
+        assert "Line 26, Col 26 | access: read" in formatted
+        assert "50" not in formatted
+
+    def test_format_report_filtered_function_clean(self) -> None:
+        records = [record(26, 26, access="read")]
+        report = build_report(records, root=Path("/tmp/staged"))
+        formatted = format_report(report, function="other_func")
+        assert (
+            formatted == "All AXM violations in function `other_func` "
+            "resolved! (0 occurrences)"
+        )
+
+
+class TestDetectToolchain:
+    def test_falls_back_to_default_when_no_toolchain_file(self, tmp_path: Path) -> None:
+        assert analyzer_mod.detect_toolchain(tmp_path) == analyzer_mod.DEFAULT_TOOLCHAIN
+
+    def test_reads_rust_toolchain_file(self, tmp_path: Path) -> None:
+        (tmp_path / "rust-toolchain").write_text("nightly-2025-06-23\n")
+        assert analyzer_mod.detect_toolchain(tmp_path) == "nightly-2025-06-23"
+
+    def test_reads_rust_toolchain_toml_file(self, tmp_path: Path) -> None:
+        (tmp_path / "rust-toolchain.toml").write_text(
+            '[toolchain]\nchannel = "nightly-2025-06-23"\n'
+        )
+        assert analyzer_mod.detect_toolchain(tmp_path) == "nightly-2025-06-23"
+
+    def test_override_takes_precedence_in_analyzer(
+        self, tmp_path: Path, tool: FakeTool
+    ) -> None:
+        (tmp_path / "rust-toolchain").write_text("nightly-2025-06-23\n")
+        (tmp_path / "Cargo.toml").write_text("[package]\nname = 't'\n")
+        AxmViolationAnalyzer(Path("/opt/analyzer"), toolchain="custom-nightly").report(
+            tmp_path
+        )
+        env = tool.phase("build")[2]
+        assert env["RUSTUP_TOOLCHAIN"] == "custom-nightly"
+
+
+def test_default_root() -> None:
+    root = analyzer_mod.default_root()
+    assert root.name == "axm_violation_analyzer"
+    assert (root / "instrumenter").is_dir()
+    assert (root / "runtime").is_dir()
