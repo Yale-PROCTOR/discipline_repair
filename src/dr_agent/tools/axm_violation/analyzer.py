@@ -116,21 +116,42 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
             raw_file = str(raw["file"])
             reported = int(raw["line"])
             column = int(raw.get("col", raw.get("column", 0)))
+            backtrace = str(raw.get("bt", ""))
         elif "site" in raw:
-            parts = str(raw["site"]).rsplit(":", 2)
-            if len(parts) == 3:
-                raw_file, reported, column = parts[0], int(parts[1]), int(parts[2])
-            elif len(parts) == 2:
-                raw_file, reported, column = parts[0], int(parts[1]), 0
+            site_val = raw["site"]
+            if isinstance(site_val, Mapping):
+                raw_file = str(site_val.get("file", ""))
+                reported = int(site_val.get("line", 0))
+                column = int(site_val.get("column", site_val.get("col", 0)))
+                backtrace = str(site_val.get("backtrace", raw.get("bt", "")))
             else:
-                raw_file, reported, column = parts[0], 0, 0
+                parts = str(site_val).rsplit(":", 2)
+                if len(parts) == 3:
+                    raw_file, reported, column = parts[0], int(parts[1]), int(parts[2])
+                elif len(parts) == 2:
+                    raw_file, reported, column = parts[0], int(parts[1]), 0
+                else:
+                    raw_file, reported, column = parts[0], 0, 0
+                backtrace = str(raw.get("bt", ""))
         else:
             logger.warning("skipping log record without a usable site: %r", raw)
             return None
 
         file = normalise_path(_relative(raw_file, root))
         access = str(raw.get("access", "read")).lower()
-        by_site = _relative(str(raw.get("by_site", "")), root)
+        by_site_raw = raw.get("by_site", "")
+        if isinstance(by_site_raw, Mapping):
+            by_file = _relative(str(by_site_raw.get("file", "")), root)
+            by_line = by_site_raw.get("line")
+            by_col = by_site_raw.get("column", by_site_raw.get("col"))
+            if by_line is not None and by_col is not None:
+                by_site = f"{by_file}:{by_line}:{by_col}"
+            elif by_line is not None:
+                by_site = f"{by_file}:{by_line}"
+            else:
+                by_site = by_file
+        else:
+            by_site = _relative(str(by_site_raw), root)
         tag_id = (
             int(raw["tag_id"])
             if "tag_id" in raw and raw["tag_id"] is not None
@@ -138,7 +159,9 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
         )
         by_tag = (
             int(raw["by_tag"])
-            if "by_tag" in raw and raw["by_tag"] is not None
+            if "by_tag" in raw
+            and raw["by_tag"] is not None
+            and not isinstance(raw["by_tag"], Mapping)
             else None
         )
     except (KeyError, TypeError, ValueError):
@@ -153,9 +176,7 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
         by_site=by_site,
         tag_id=tag_id,
         by_tag=by_tag,
-        function=enclosing_function(
-            str(raw.get("bt", "")), file=file, line=reported, column=column
-        ),
+        function=enclosing_function(backtrace, file=file, line=reported, column=column),
     )
 
 
