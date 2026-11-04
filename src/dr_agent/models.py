@@ -6,7 +6,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny
 
 from dr_agent.tools.base import Occurrence, normalise_path
 
@@ -19,7 +19,8 @@ class InstrumentationReport(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    occurrences: tuple[Occurrence, ...] = ()
+    occurrences: tuple[SerializeAsAny[Occurrence], ...] = ()
+    """Each one serialized as its own class, so a tool's fields reach the artifacts."""
     raw: dict[str, Any] | None = None
     """The undecoded report, kept for debugging while the schema is unstable."""
 
@@ -66,7 +67,7 @@ class RepairTarget(BaseModel):
 
     file: Path
     function: str | None
-    occurrences: tuple[Occurrence, ...]
+    occurrences: tuple[SerializeAsAny[Occurrence], ...]
 
     @property
     def label(self) -> str:

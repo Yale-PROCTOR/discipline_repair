@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dr_agent.instrument import parse_report
 from dr_agent.models import (
     AgentMetrics,
     InstrumentationReport,
+    RepairTarget,
     TestOutcome,
     TestResult,
 )
-from dr_agent.tools.base import Occurrence
+from dr_agent.tools.axm_violation.discipline import AxmViolationOccurrence
+from dr_agent.tools.base import Occurrence, Span
 
 
 class TestReport:
@@ -26,6 +29,41 @@ class TestReport:
         )
         assert len(report.keys()) == 1
         assert not report.is_clean
+
+
+def _axm() -> AxmViolationOccurrence:
+    return AxmViolationOccurrence(
+        file=Path("src/lib.rs"),
+        span=Span(line=3, column=16),
+        function="update_overlap",
+        access="read",
+        by_site="src/lib.rs:2:5",
+        tag_id=2,
+        by_tag=1,
+    )
+
+
+class TestToolFieldsSurviveTheArtifacts:
+    """before/after/report.json are written from these models and replayed from."""
+
+    def test_a_report_keeps_the_tool_fields(self) -> None:
+        dumped = InstrumentationReport(occurrences=(_axm(),)).model_dump(mode="json")
+        occurrence = dumped["occurrences"][0]
+        assert occurrence["access"] == "read"
+        assert occurrence["by_site"] == "src/lib.rs:2:5"
+        assert (occurrence["tag_id"], occurrence["by_tag"]) == (2, 1)
+
+    def test_a_target_keeps_the_tool_fields(self) -> None:
+        target = RepairTarget(
+            file=Path("src/lib.rs"), function=None, occurrences=(_axm(),)
+        )
+        assert target.model_dump(mode="json")["occurrences"][0]["access"] == "read"
+
+    def test_a_replay_carries_them_on_and_keeps_the_identity(self) -> None:
+        report = InstrumentationReport(occurrences=(_axm(),))
+        replayed = parse_report(report.model_dump(mode="json"))
+        assert replayed.occurrences[0].extra["by_site"] == "src/lib.rs:2:5"
+        assert replayed.keys() == report.keys()
 
 
 class TestTestResult:
