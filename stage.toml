@@ -1,6 +1,6 @@
 id = "discipline_repair"
 version = "0.1.0"
-description = "Repair negative pointer offsets that block conversion to safe slice indexing."
+description = "Repair C idioms that break Rust safety disciplines (negative pointer offsets, aliasing XOR mutation) with a coding agent, verified by build, tests and re-instrumentation."
 
 exec = ["dr-stage"]
 warmup = ["bash", "setup.sh"]
@@ -16,9 +16,21 @@ rule_set     = "unused"
 rust_project = true
 rule_set     = false
 
-# Documentation only; the stage validates its own config and refuses keys it does not know.
+# Documentation only: proctor keeps this table as docs and passes the pipeline's own
+# [stages.discipline_repair.config] through. The stage validates that table itself and
+# refuses keys it does not know; every RunConfig field is accepted. A key without a
+# `default` is unset unless given.
 [config]
 agent = { type = "string", default = "opencode", doc = "coding agent binary to drive: opencode, claude-code, antigravity, or fake" }
-model = { type = "string", default = "", doc = "pin the agent to this model; its own default when unset" }
+model = { type = "string", doc = "pin the agent to this model (provider/model); the agent's own default when unset" }
+tools = { type = "array", default = ["ptr-offset", "axm-violation"], doc = "discipline repair tools to run in sequence" }
+group_by = { type = "string", default = "file", doc = "scope of one repair attempt: file, or function (needs debuginfo)" }
+debuginfo = { type = "boolean", default = true, doc = "build the instrumented project with debug info, so enclosing functions are recovered" }
 max_attempts_per_target = { type = "integer", default = 2, doc = "failures tolerated on one target before it is abandoned" }
+test_runner = { type = "string", default = "testinfra", doc = "test oracle judging each attempt: testinfra, or null (unverified)" }
+test_vectors = { type = "string", doc = "external test vectors for testinfra, instead of the project's own" }
+agent_timeout_s = { type = "number", default = 900.0, doc = "one agent invocation" }
+build_timeout_s = { type = "number", default = 600.0, doc = "one cargo build" }
+test_timeout_s = { type = "number", default = 600.0, doc = "one test suite run" }
+instrument_timeout_s = { type = "number", default = 900.0, doc = "one instrumentation pass: the rewriting build, then the run" }
 replay = { type = "array", default = [], doc = "testing: replay recorded instrumentation reports instead of running the analyzer" }

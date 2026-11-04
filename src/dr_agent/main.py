@@ -21,7 +21,10 @@ from dr_agent.envelope import StageOutput
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dr-agent",
-        description="Repair negative pointer offsets in a translated Rust project.",
+        description=(
+            "Repair C idioms that break Rust safety disciplines in a translated "
+            "Rust project."
+        ),
     )
     parser.add_argument(
         "--rust-project",

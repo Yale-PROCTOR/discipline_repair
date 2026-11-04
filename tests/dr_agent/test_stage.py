@@ -8,6 +8,7 @@ pipeline goes on.
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +17,10 @@ import pytest
 from dr_agent import cargo
 from dr_agent import project as project_ops
 from dr_agent.artifacts import LOG_NAME
+from dr_agent.config import RunConfig
 from dr_agent.envelope import StageInput, StageOutput
 from dr_agent.models import BuildResult
-from dr_agent.runner import STAGE_VERSION
+from dr_agent.runner import STAGE_ID, STAGE_VERSION
 from dr_agent.stage import build_stage_config, main
 
 CLEAN: dict[str, Any] = {"occurrences": []}
@@ -501,3 +503,34 @@ def test_inputs_c_project_is_ignored_by_stage_config(tmp_path: Path) -> None:
     )
     config = build_stage_config(stage_input)
     assert not hasattr(config, "c_project")
+
+
+MANIFEST = Path(__file__).resolve().parents[2] / "stage.toml"
+
+
+def _documented() -> dict[str, dict[str, Any]]:
+    return tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["config"]
+
+
+class TestManifest:
+    """`stage.toml` documents the config table; it must not drift from RunConfig."""
+
+    def test_the_manifest_names_the_stage_the_code_reports(self) -> None:
+        """`stage_output.json` carries STAGE_ID/STAGE_VERSION, not the manifest's."""
+        manifest = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))
+        assert (manifest["id"], manifest["version"]) == (STAGE_ID, STAGE_VERSION)
+
+    def test_every_documented_key_is_accepted(self) -> None:
+        """RunConfig refuses unknown keys: a documented one it lacks fails runs."""
+        assert set(_documented()) <= set(RunConfig.model_fields)
+
+    @pytest.mark.parametrize("key", sorted(_documented()))
+    def test_a_documented_default_is_the_real_one(self, key: str) -> None:
+        entry = _documented()[key]
+        default = RunConfig.model_fields[key].default
+        if "default" not in entry:
+            assert default is None, f"{key} has a default; document it"
+            return
+        if isinstance(default, tuple):
+            default = list(default)
+        assert entry["default"] == default
