@@ -234,9 +234,6 @@ class PtrOffsetAnalyzer(Instrumentation):
                 toolchain=toolchain,
                 log=log,
             )
-            if not log.exists() and (project_abs / LOG_NAME).exists():
-                shutil.move(project_abs / LOG_NAME, log)
-
             self._keep(exercise, log=log)
 
             if not exercise.ok:

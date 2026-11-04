@@ -307,12 +307,8 @@ class FakeTool:
         # Phase B (testinfra run or exercise run)
         if "testinfra" in args or (len(args) >= 2 and args[1] == "run"):
             if self._run_exit == 0 and self._records:
-                log_path_str = env_dict.get("ANALYZER_LOG_FILE")
-                if log_path_str:
-                    log_file = Path(log_path_str)
-                else:
-                    assert cwd is not None
-                    log_file = cwd / LOG_NAME
+                # The runtime writes where it is told; the analyzer always tells it.
+                log_file = Path(env_dict["ANALYZER_LOG_FILE"])
                 log_file.parent.mkdir(parents=True, exist_ok=True)
                 log_file.write_text(
                     "".join(json.dumps(r) + "\n" for r in self._records)
@@ -448,6 +444,14 @@ class TestAxmViolationAnalyzer:
     def test_no_log_after_a_successful_run_is_a_clean_report(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
+        assert AxmViolationAnalyzer(Path("/opt/analyzer")).report(project).is_clean
+
+    def test_a_stale_log_in_the_project_is_not_reported(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only this run's log counts; a leftover one would undo a clean run."""
+        (project / LOG_NAME).write_text(json.dumps(record(26, 26)) + "\n")
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
         assert AxmViolationAnalyzer(Path("/opt/analyzer")).report(project).is_clean
 
