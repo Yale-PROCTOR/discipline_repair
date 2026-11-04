@@ -75,6 +75,9 @@ class OpenCodeAgent(BaseAgentBinary):
             str(prompt_file.resolve()),
             "--format",
             "json",
+            # Without it the JSON stream carries no reasoning parts, although the
+            # session holds them and the steps report reasoning tokens.
+            "--thinking",
             "--dir",
             str(workspace_dir.resolve()),
         ]
@@ -175,6 +178,11 @@ class OpenCodeAgent(BaseAgentBinary):
                     if len(out_str) > 2000:
                         out_str = out_str[:2000] + "... [truncated]"
                     rendered_parts.append(f"Output:\n{out_str}")
+
+            elif event_type == "reasoning" or part.get("type") == "reasoning":
+                text = str(part.get("text", "")).strip()
+                if text:
+                    rendered_parts.append(f"\n[Reasoning]:\n{text}")
 
             elif event_type == "text" or part.get("type") == "text":
                 text = part.get("text", "").strip()
