@@ -344,10 +344,17 @@ class TestStaging:
     ) -> None:
         class TeardownAgent(FakeAgentBinary):
             @override
-            def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
+            def run(
+                self,
+                prompt: str,
+                workspace: Path,
+                timeout_s: float,
+                *,
+                transcript: Path | None = None,
+            ) -> AgentRun:
                 (workspace / "opencode.json").write_text("{}")
                 (workspace / "src" / "lib.rs").write_text("// repaired\n")
-                return super().run(prompt, workspace, timeout_s)
+                return super().run(prompt, workspace, timeout_s, transcript=transcript)
 
             @override
             def teardown_workspace(self, workspace_dir: Path) -> None:
@@ -645,6 +652,70 @@ class TestEvidence:
         assert '"decision":"reject"' in (
             (written / "verdict.json").read_text().replace(" ", "")
         )
+
+    def test_the_prompt_and_transcript_exist_while_the_agent_runs(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        """A run killed mid-attempt keeps the question and the answer so far."""
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        written = self.attempt(config, artifacts)
+        seen: dict[str, object] = {}
+
+        class Watching(FakeAgentBinary):
+            @override
+            def run(
+                self,
+                prompt: str,
+                workspace: Path,
+                timeout_s: float,
+                *,
+                transcript: Path | None = None,
+            ) -> AgentRun:
+                seen.setdefault("prompt", (written / "prompt.md").read_text())
+                seen.setdefault("transcript", transcript)
+                return super().run(prompt, workspace, timeout_s, transcript=transcript)
+
+        run_repair(
+            config.model_copy(update={"max_iterations": 1}),
+            tools=make_tools(report(81)),
+            agent=Watching(edits("// no progress\n"), stdout="streamed"),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        assert "Negative pointer offsets" in str(seen["prompt"])
+        assert seen["transcript"] == written / "agent.jsonl"
+        assert (written / "agent.jsonl").read_text() == "streamed"
+
+    @pytest.mark.parametrize(("stderr", "kept"), [("boom\n", True), ("", False)])
+    def test_agent_stderr_is_kept_when_there_is_any(
+        self, config: RunConfig, tmp_path: Path, stderr: str, kept: bool
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+
+        class Noisy(FakeAgentBinary):
+            @override
+            def run(
+                self,
+                prompt: str,
+                workspace: Path,
+                timeout_s: float,
+                *,
+                transcript: Path | None = None,
+            ) -> AgentRun:
+                run = super().run(prompt, workspace, timeout_s, transcript=transcript)
+                return run.model_copy(update={"stderr": stderr})
+
+        run_repair(
+            config.model_copy(update={"max_iterations": 1}),
+            tools=make_tools(report(81)),
+            agent=Noisy(edits("// no progress\n")),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        log = self.attempt(config, artifacts) / "agent.stderr.log"
+        assert log.exists() is kept
+        if kept:
+            assert log.read_text() == stderr
 
     def test_the_rejected_patch_outlives_the_rollback(
         self, config: RunConfig, tmp_path: Path

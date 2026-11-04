@@ -159,7 +159,8 @@ The only outputs are the exit code and the corresponding artifacts of the format
       instrument/<tool>/ instrumentation outputs per pass, per tool
       iterations/NN-<target>/
                          prompt.md, before.json, after.json, verdict.json,
-                         agent.jsonl, agent.log, attempt.diff
+                         agent.jsonl (streamed live), agent.log,
+                         agent.stderr.log (when non-empty), attempt.diff
   work/                staging copies; scratch, not output
 ```
 

@@ -41,8 +41,18 @@ class AgentBinary(abc.ABC):
     agent may not change them; `teardown_workspace` removes them."""
 
     @abc.abstractmethod
-    def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
-        """Invoke the agent against `workspace` and return the completed run."""
+    def run(
+        self,
+        prompt: str,
+        workspace: Path,
+        timeout_s: float,
+        *,
+        transcript: Path | None = None,
+    ) -> AgentRun:
+        """Invoke the agent against `workspace` and return the completed run.
+
+        With `transcript`, the agent's stdout is written there as it arrives.
+        """
 
     def setup_workspace(self, workspace_dir: Path) -> None:
         """Hook for agent-specific workspace configuration (e.g. sandbox configs)."""
@@ -97,6 +107,8 @@ class BaseAgentBinary(AgentBinary):
         prompt: str,
         workspace: Path,
         timeout_s: float,
+        *,
+        transcript: Path | None = None,
     ) -> AgentRun:
         """Write prompt to workspace file, configure environment, and run agent."""
         self.setup_workspace(workspace)
@@ -116,6 +128,7 @@ class BaseAgentBinary(AgentBinary):
                 cwd=workspace,
                 env=env,
                 timeout_s=timeout_s,
+                stdout_path=transcript,
             )
             summary = self.summarise_events(result.output)
             if summary:
@@ -190,6 +203,8 @@ class CliAgentBinary(BaseAgentBinary):
         prompt: str,
         workspace: Path,
         timeout_s: float,
+        *,
+        transcript: Path | None = None,
     ) -> AgentRun:
         substitutions = {
             PROMPT_PLACEHOLDER: prompt,
@@ -197,7 +212,9 @@ class CliAgentBinary(BaseAgentBinary):
         }
         argv = [substitutions.get(part, part) for part in self._argv_template]
         logger.info("invoking %s in %s", self.name, workspace)
-        result = command.run_command(argv, cwd=workspace, timeout_s=timeout_s)
+        result = command.run_command(
+            argv, cwd=workspace, timeout_s=timeout_s, stdout_path=transcript
+        )
         summary = self.summarise_events(result.output)
         if summary:
             logger.info("%s: %s", self.name, summary)

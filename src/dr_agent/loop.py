@@ -204,7 +204,16 @@ def _iterate(
             verification_cmd=tool.verification_command(target),
             previous=last_verdict.get(target.label),
         )
-        agent_run = agent.run(prompt, workspace, config.agent_timeout_s)
+        # Written before the agent runs, so an attempt cut short by a kill still
+        # has its prompt and the transcript streamed so far.
+        where = f"iterations/{iteration_slug(index, target.label)}"
+        transcript: Path | None = None
+        if artifacts is not None:
+            artifacts.write(f"{where}/prompt.md", prompt)
+            transcript = artifacts.path(f"{where}/agent.jsonl")
+        agent_run = agent.run(
+            prompt, workspace, config.agent_timeout_s, transcript=transcript
+        )
         logger.info(
             "[%s] agent %s exited %d after %.0fs",
             tool.name,
@@ -255,8 +264,8 @@ def _iterate(
         if artifacts is not None:
             _record_attempt(
                 artifacts,
+                where,
                 record,
-                prompt=prompt,
                 patch=patch,
                 before=current,
                 after=after,
@@ -306,21 +315,23 @@ def _iterate(
 
 def _record_attempt(
     artifacts: RunArtifacts,
+    where: str,
     record: IterationRecord,
     *,
-    prompt: str,
     patch: str,
     before: InstrumentationReport,
     after: InstrumentationReport | None,
 ) -> None:
-    """Write what the attempt was asked to do and what it actually did."""
-    where = f"iterations/{iteration_slug(record.index, record.target.label)}"
-    artifacts.write(f"{where}/prompt.md", prompt)
+    """Write what the attempt actually did.
+
+    `prompt.md` and the streamed `agent.jsonl` are already there.
+    """
     artifacts.write_model(f"{where}/before.json", before)
     if patch:
         artifacts.write(f"{where}/attempt.diff", patch)
     if record.agent is not None:
-        artifacts.write(f"{where}/agent.jsonl", record.agent.stdout)
+        if record.agent.stderr:
+            artifacts.write(f"{where}/agent.stderr.log", record.agent.stderr)
         artifacts.write(
             f"{where}/agent.log",
             record.agent.rendered_log or record.agent.output,

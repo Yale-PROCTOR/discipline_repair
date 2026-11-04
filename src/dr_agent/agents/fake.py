@@ -63,8 +63,12 @@ class FakeAgentBinary(BaseAgentBinary):
         prompt: str,
         workspace: Path,
         timeout_s: float,
+        *,
+        transcript: Path | None = None,
     ) -> AgentRun:
         del timeout_s
+        if transcript is not None:
+            transcript.write_text(self._stdout, encoding="utf-8")
         self.prompts.append(prompt)
         self.invocations.append((workspace, prompt))
         started = time.monotonic()

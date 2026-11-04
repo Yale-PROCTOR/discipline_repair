@@ -52,6 +52,13 @@ def test_base_agent_run_lifecycle(tmp_path: Path) -> None:
     # Verify .agent_prompt.md was unlinked after run
     assert not (tmp_path / ".agent_prompt.md").exists()
 
+    transcript = tmp_path.parent / f"{tmp_path.name}-agent.jsonl"
+    streamed = agent.run(
+        "TestPromptLifecycle", tmp_path, timeout_s=5.0, transcript=transcript
+    )
+    assert "Read: TestPromptLifecycle" in transcript.read_text()
+    assert streamed.stdout == transcript.read_text()
+
 
 class TestCliAgentBinary:
     def test_template_must_declare_where_the_prompt_goes(self) -> None:

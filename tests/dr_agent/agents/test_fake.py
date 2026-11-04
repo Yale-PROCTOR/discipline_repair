@@ -36,3 +36,12 @@ def test_fake_agent_single_arg_effect(tmp_path: Path) -> None:
 def test_fake_agent_default_effect_changes_nothing(tmp_path: Path) -> None:
     FakeAgentBinary().run("do it", tmp_path, 1.0)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_fake_agent_writes_its_output_to_the_transcript(tmp_path: Path) -> None:
+    transcript = tmp_path / "agent.jsonl"
+    run = FakeAgentBinary(stdout='{"type": "text"}\n').run(
+        "do it", tmp_path / "ws", 1.0, transcript=transcript
+    )
+    assert transcript.read_text() == '{"type": "text"}\n'
+    assert run.stdout == transcript.read_text()
