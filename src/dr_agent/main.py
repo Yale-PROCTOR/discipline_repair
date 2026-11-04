@@ -96,12 +96,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="test_infrastructure checkout (default: the vendored copy)",
     )
     parser.add_argument(
+        "--group-by",
+        choices=["file", "function"],
+        default=RunConfig.model_fields["group_by"].default,
+        help=(
+            "scope of one repair attempt: all occurrences in a file, or those "
+            "in one function"
+        ),
+    )
+    parser.add_argument(
         "--max-attempts",
         "--max-attempts-per-target",
         dest="max_attempts_per_target",
         type=int,
         default=RunConfig.model_fields["max_attempts_per_target"].default,
-        help="maximum repair attempts per target function before abandonment",
+        help="maximum repair attempts per target before abandonment",
     )
     parser.add_argument(
         "--keep-instrument-workspaces",
@@ -143,6 +152,7 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         test_vectors=args.test_vectors,
         agent=args.agent,
         model=args.model,
+        group_by=args.group_by,
         max_attempts_per_target=args.max_attempts_per_target,
         replay=tuple(args.replay or ()),
         tools=tuple(args.tools),

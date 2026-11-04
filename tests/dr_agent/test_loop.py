@@ -239,7 +239,7 @@ class TestRejection:
             agent=FakeAgentBinary(edits("// no progress\n")),
             tests=ScriptedTestRunner(PASSING),
         )
-        assert result.unrepaired == ("src/lib.rs::dequantize_granule",)
+        assert result.unrepaired == ("src/lib.rs::<file>",)
         assert len(result.iterations) == 2
 
     def test_retry_prompt_carries_the_rejection_reason(self, config: RunConfig) -> None:
@@ -374,7 +374,7 @@ class TestStaging:
         )
         assert git(config.output, "log", "--format=%s").splitlines() == [
             "dr-agent teardown ptr-offset",
-            "repair src/lib.rs::dequantize_granule",
+            "repair src/lib.rs::<file>",
             "dr-agent setup ptr-offset",
             "dr-agent baseline",
         ]
@@ -625,11 +625,7 @@ class TestEvidence:
 
     @staticmethod
     def attempt(config: RunConfig, artifacts: RunArtifacts) -> Path:
-        return (
-            artifacts.root
-            / "iterations"
-            / iteration_slug(1, "src/lib.rs::dequantize_granule")
-        )
+        return artifacts.root / "iterations" / iteration_slug(1, "src/lib.rs::<file>")
 
     def test_a_rejected_attempt_leaves_its_reasoning(
         self, config: RunConfig, tmp_path: Path
@@ -696,3 +692,54 @@ def test_the_input_project_is_never_touched(config: RunConfig, source: Path) -> 
 
 def _files(root: Path) -> Iterator[Path]:
     return (path for path in root.rglob("*") if path.is_file())
+
+
+def two_functions() -> InstrumentationReport:
+    return InstrumentationReport(
+        occurrences=tuple(
+            Occurrence.model_validate(
+                {"file": "src/lib.rs", "span": span, "value": -1, "function": name}
+            )
+            for span, name in ((81, "cp_ptr"), (141, "cp_inflate"))
+        )
+    )
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestGrouping:
+    """`group_by` decides what one attempt covers; the occurrences are the same."""
+
+    @pytest.mark.parametrize(
+        ("group_by", "unrepaired"),
+        [
+            ("file", ("src/lib.rs::<file>",)),
+            ("function", ("src/lib.rs::cp_inflate", "src/lib.rs::cp_ptr")),
+        ],
+    )
+    def test_the_scope_sets_the_targets(
+        self, config: RunConfig, group_by: str, unrepaired: tuple[str, ...]
+    ) -> None:
+        agent = FakeAgentBinary(edits("// no progress\n"))
+        result = run_repair(
+            config.model_copy(
+                update={"group_by": group_by, "max_attempts_per_target": 1}
+            ),
+            tools=make_tools(two_functions()),
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.unrepaired == unrepaired
+        assert len(agent.prompts) == len(unrepaired)
+
+    def test_a_file_target_names_the_functions_it_covers(
+        self, config: RunConfig
+    ) -> None:
+        agent = FakeAgentBinary(edits("// no progress\n"))
+        run_repair(
+            config.model_copy(update={"max_attempts_per_target": 1}),
+            tools=make_tools(two_functions()),
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert "Functions: `cp_inflate`, `cp_ptr`" in agent.prompts[0]
+        assert "Function: `" not in agent.prompts[0]

@@ -434,6 +434,7 @@ class TestConfigTable:
                 "ptr_offset_analyzer_root": str(envelope.root / "ptr_root"),
                 "testinfra_root": str(envelope.root / "testinfra_root"),
                 "keep_instrument_workspaces": True,
+                "group_by": "function",
                 "replay": envelope.reports(CLEAN),
             }
         )
@@ -449,6 +450,7 @@ class TestConfigTable:
             envelope.root / "testinfra_root"
         )
         assert recorded_config["keep_instrument_workspaces"] is True
+        assert recorded_config["group_by"] == "function"
 
 
 def _stage_input(tmp_path: Path, **config: object) -> StageInput:

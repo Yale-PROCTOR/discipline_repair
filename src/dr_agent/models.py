@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from dr_agent.tools.base import Occurrence, normalise_path
+
+TargetScope = Literal["file", "function"]
+"""What one repair attempt covers: a whole file, or one enclosing function."""
 
 
 class InstrumentationReport(BaseModel):
@@ -54,8 +57,9 @@ class InstrumentationReport(BaseModel):
 class RepairTarget(BaseModel):
     """A scope handed to the agent in a single invocation.
 
-    The intended unit is one enclosing function.  Until source analysis exists we
-    fall back to file level, so `function` may be absent.
+    Either a whole file (`function` is None) or one enclosing function, as the
+    run's `group_by` asks.  Occurrences whose function was not recovered form a
+    file-level target either way.
     """
 
     model_config = ConfigDict(frozen=True)

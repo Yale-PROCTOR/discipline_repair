@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable
 
-from dr_agent.models import InstrumentationReport, RepairTarget
+from dr_agent.models import InstrumentationReport, RepairTarget, TargetScope
 from dr_agent.tools.base import Occurrence, normalise_path
 
 
@@ -24,13 +24,20 @@ def _occurrence_order(occurrence: Occurrence) -> tuple[int, int, int, str]:
     )
 
 
-def group_occurrences(occurrences: Iterable[Occurrence]) -> tuple[RepairTarget, ...]:
-    """Group occurrences into targets, one per (file, function) pair."""
+def group_occurrences(
+    occurrences: Iterable[Occurrence], *, scope: TargetScope = "function"
+) -> tuple[RepairTarget, ...]:
+    """Group occurrences into targets, one per file or per (file, function) pair.
+
+    By function, occurrences whose function was not recovered share one
+    file-level target per file.
+    """
     buckets: OrderedDict[tuple[str, str | None], list[Occurrence]] = OrderedDict()
     for occurrence in occurrences:
-        buckets.setdefault(
-            (normalise_path(occurrence.file), occurrence.function), []
-        ).append(occurrence)
+        function = occurrence.function if scope == "function" else None
+        buckets.setdefault((normalise_path(occurrence.file), function), []).append(
+            occurrence
+        )
 
     targets = [
         RepairTarget(
@@ -46,9 +53,11 @@ def group_occurrences(occurrences: Iterable[Occurrence]) -> tuple[RepairTarget, 
     return tuple(targets)
 
 
-def build_targets(report: InstrumentationReport) -> tuple[RepairTarget, ...]:
+def build_targets(
+    report: InstrumentationReport, *, scope: TargetScope = "function"
+) -> tuple[RepairTarget, ...]:
     """Derive the repair targets implied by an instrumentation report."""
-    return group_occurrences(report.occurrences)
+    return group_occurrences(report.occurrences, scope=scope)
 
 
 def select_target(

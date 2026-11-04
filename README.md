@@ -79,6 +79,9 @@ uv run dr-agent --rust-project <project> --run-dir <directory> --agent opencode
 # Select specific discipline tools to run in sequence
 uv run dr-agent --rust-project <project> --run-dir <directory> --tools ptr-offset axm-violation
 
+# One repair attempt per function instead of per file (default: --group-by file)
+uv run dr-agent --rust-project <project> --run-dir <directory> --group-by function
+
 # Offline deterministic replay (requires no agent binary, LLM API, or compilers)
 uv run dr-agent \
   --rust-project <project> \
@@ -123,8 +126,8 @@ It repairs **one project per invocation**. Batch corpus iteration belongs to out
    never modified in place, ensuring an agent exploring upwards cannot affect source files.
 2. **Sequential Instrumentation**: Instrument the staged project with active discipline
    tools sequentially, run the test suite, and record concrete violation occurrences.
-3. **Target Grouping**: Group occurrences into targets -- one per enclosing function --
-   and select the next target in deterministic order.
+3. **Target Grouping**: Group occurrences into targets -- one per file, or one per
+   enclosing function with `--group-by function` -- and select the next target in deterministic order.
 4. **Agent Repair**: Prompt the coding agent non-interactively to repair that target within its workspace.
 5. **Authoritative Gate Evaluation**: Evaluate the attempt across a three-stage gate:
    - **Compiler Build**: Does `cargo build` succeed?

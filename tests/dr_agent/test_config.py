@@ -16,6 +16,7 @@ def test_run_config_defaults(tmp_path: Path) -> None:
     assert config.agent == "opencode"
     assert config.model is None
     assert config.max_attempts_per_target == 2
+    assert config.group_by == "file"
     assert set(config.tools) <= {"ptr-offset", "axm-violation"}
     assert config.test_runner == "testinfra"
 
@@ -82,3 +83,14 @@ def test_run_config_accepts_agent_alias_names(tmp_path: Path) -> None:
         agent="claude",
     )
     assert config.agent == "claude"
+
+
+def test_run_config_validates_group_by(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="Input should be"):
+        RunConfig.model_validate(
+            {
+                "rust_project": tmp_path / "in",
+                "output": tmp_path / "out",
+                "group_by": "module",
+            }
+        )

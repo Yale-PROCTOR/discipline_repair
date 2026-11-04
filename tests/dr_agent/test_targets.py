@@ -59,6 +59,42 @@ class TestGrouping:
         assert len(targets) == 2
 
 
+class TestFileScope:
+    def test_a_file_is_one_target_whatever_its_functions(self) -> None:
+        targets = group_occurrences(
+            [
+                occurrence(span=141, function="cp_ptr"),
+                occurrence(span=494, function="cp_inflate"),
+                occurrence(span=600),
+            ],
+            scope="file",
+        )
+        assert len(targets) == 1
+        assert targets[0].function is None
+        assert targets[0].label == "src/lib.rs::<file>"
+        assert len(targets[0].occurrences) == 3
+
+    def test_files_stay_apart(self) -> None:
+        targets = group_occurrences(
+            [
+                occurrence(file="src/lib.rs", function="f"),
+                occurrence(file="src/other.rs", function="f"),
+            ],
+            scope="file",
+        )
+        assert [target.label for target in targets] == [
+            "src/lib.rs::<file>",
+            "src/other.rs::<file>",
+        ]
+
+    def test_build_targets_passes_the_scope_on(self) -> None:
+        report = InstrumentationReport(
+            occurrences=(occurrence(function="a"), occurrence(function="b"))
+        )
+        assert len(build_targets(report, scope="file")) == 1
+        assert len(build_targets(report, scope="function")) == 2
+
+
 class TestDeterminism:
     def test_target_order_does_not_depend_on_report_order(self) -> None:
         """An unstable tool ordering would make prompts and tests irreproducible."""

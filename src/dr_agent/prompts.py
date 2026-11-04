@@ -37,9 +37,7 @@ def render_repair_prompt(
             ".scripts/run_tests.sh       # Run the test suite with process isolation"
         )
     if verification_cmd:
-        tools_lines.append(
-            f"{verification_cmd:<28} # Check if violations remain in target function"
-        )
+        tools_lines.append(f"{verification_cmd:<28} # Check if violations remain")
 
     if tools_lines:
         body.append(
@@ -63,6 +61,10 @@ def _render_target(target: RepairTarget, workspace: Path) -> str:
     ]
     if target.function is not None:
         lines.append(f"Function: `{target.function}`")
+    else:
+        involved = sorted({o.function for o in target.occurrences if o.function})
+        if involved:
+            lines.append("Functions: " + ", ".join(f"`{name}`" for name in involved))
     lines.extend(
         [
             "",

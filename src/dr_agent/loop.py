@@ -176,7 +176,9 @@ def _iterate(
             logger.info("[%s] no occurrences remain; stopping", tool.name)
             break
 
-        target = select_target(build_targets(current), exclude=abandoned)
+        target = select_target(
+            build_targets(current, scope=config.group_by), exclude=abandoned
+        )
         if target is None:
             logger.info(
                 "[%s] every remaining target has been abandoned; stopping",

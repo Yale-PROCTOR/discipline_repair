@@ -37,7 +37,7 @@ The repair is to restructure the pointer access patterns to satisfy Rust borrow 
 - Preserve observable behaviour exactly. The test suite must still pass.
 - Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
   function. This crate is a library and its public API is fixed.
-- Keep the change scoped to the target function. Do not restructure unrelated code,
+- Keep the change scoped to the target below. Do not restructure unrelated code,
   reformat the file, or 'improve' anything you were not asked about.
 """
 

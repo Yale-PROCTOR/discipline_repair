@@ -5,6 +5,8 @@ from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from dr_agent.models import TargetScope
+
 OUT_DIRNAME = "out"
 PROJECT_DIRNAME = "rust"
 ARTIFACTS_DIRNAME = "artifacts"
@@ -63,6 +65,12 @@ class RunConfig(BaseModel):
 
     Only a model we actually passed may be reported to a caller, so this is also
     what decides whether the stage can name one.
+    """
+
+    group_by: TargetScope = "file"
+    """Scope of one repair attempt: every occurrence in a file, or per function.
+
+    File level hands the agent the surrounding code, call sites included.
     """
 
     max_attempts_per_target: int = Field(default=2, ge=1)

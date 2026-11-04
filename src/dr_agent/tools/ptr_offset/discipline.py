@@ -33,9 +33,9 @@ forward overall is the common case. Such code is still in scope: the negative
 - Preserve observable behaviour exactly. The test suite must still pass.
 - Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
   function. This crate is a library and its public API is fixed.
-- Keep the change scoped to the target function. Do not restructure unrelated code,
+- Keep the change scoped to the target below. Do not restructure unrelated code,
   reformat the file, or 'improve' anything you were not asked about.
-- If the base pointer is not reachable from inside the target function -- for
+- If the base pointer is not reachable from inside the offending function -- for
   instance it is only known to the caller -- stop and say so rather than inventing
   a wrapper. That case is handled elsewhere.
 """

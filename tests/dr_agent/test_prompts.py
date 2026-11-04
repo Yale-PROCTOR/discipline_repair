@@ -101,3 +101,37 @@ def test_render_prompt_with_rejection_feedback(tmp_path: Path) -> None:
     )
     assert "# Previous attempt (#1) was rejected" in prompt
     assert "- test suite failed: 2 test(s) failed" in prompt
+
+
+def _file_target(*functions: str | None) -> RepairTarget:
+    return RepairTarget(
+        file=Path("src/lib.rs"),
+        function=None,
+        occurrences=tuple(
+            PtrOffsetOccurrence(
+                file=Path("src/lib.rs"),
+                span=Span(line=10 * index, column=1),
+                value=-1,
+                function=function,
+            )
+            for index, function in enumerate(functions, start=1)
+        ),
+    )
+
+
+def test_a_file_target_lists_the_functions_it_covers(tmp_path: Path) -> None:
+    prompt = render_repair_prompt(
+        _file_target("cp_ptr", "cp_block", "cp_ptr"),
+        workspace=tmp_path,
+        attempt=1,
+        instructions="",
+    )
+    assert "Functions: `cp_block`, `cp_ptr`" in prompt
+    assert "Function: `" not in prompt
+
+
+def test_a_file_target_without_names_lists_none(tmp_path: Path) -> None:
+    prompt = render_repair_prompt(
+        _file_target(None, None), workspace=tmp_path, attempt=1, instructions=""
+    )
+    assert "Function" not in prompt

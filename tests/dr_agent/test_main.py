@@ -242,9 +242,12 @@ def test_build_cli_config(tmp_path: Path) -> None:
             "test-model",
             "--max-attempts",
             "3",
+            "--group-by",
+            "function",
         ]
     )
     config = build_cli_config(args)
+    assert config.group_by == "function"
     assert config.agent == "fake"
     assert config.model == "test-model"
     assert config.max_attempts_per_target == 3
@@ -278,6 +281,11 @@ class TestDefaults:
         default = build_parser().get_default("agent")
         assert default != "fake"
         assert default == "opencode"
+
+    def test_attempts_cover_a_file_by_default(self) -> None:
+        from dr_agent.main import build_parser
+
+        assert build_parser().get_default("group_by") == "file"
 
 
 def test_the_cli_takes_test_vectors(tmp_path: Path) -> None:
