@@ -122,6 +122,10 @@ class DisciplineTool(abc.ABC):
     name: str
     instructions: str
 
+    workspace_files: tuple[str, ...] = ()
+    """Paths, relative to the workspace, that `scaffold_workspace` installs for the
+    agent.  The agent may not change them; `teardown_workspace` removes them."""
+
     @abc.abstractmethod
     def report(self, project: Path) -> InstrumentationReport:
         """Run analysis over `project` and return what was observed."""
@@ -131,6 +135,11 @@ class DisciplineTool(abc.ABC):
         self, workspace: Path, *, repo_root: Path | None = None
     ) -> None:
         """Install tool-specific verification scripts into workspace."""
+
+    def teardown_workspace(self, workspace: Path) -> None:
+        """Remove what `scaffold_workspace` installed."""
+        for relative in self.workspace_files:
+            (workspace / relative).unlink(missing_ok=True)
 
     @abc.abstractmethod
     def verification_command(self, target: Any) -> str | None:

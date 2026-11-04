@@ -32,6 +32,7 @@ class OpenCodeAgent(BaseAgentBinary):
     """Coding agent driver for OpenCode CLI."""
 
     name: str = "opencode"
+    workspace_files = ("opencode.json", ".opencode.json")
 
     def __init__(
         self,
@@ -49,8 +50,8 @@ class OpenCodeAgent(BaseAgentBinary):
 
     @override
     def teardown_workspace(self, workspace_dir: Path) -> None:
-        (workspace_dir / "opencode.json").unlink(missing_ok=True)
-        (workspace_dir / ".opencode.json").unlink(missing_ok=True)
+        for relative in self.workspace_files:
+            (workspace_dir / relative).unlink(missing_ok=True)
 
     @classmethod
     def ensure_config(cls, workspace_dir: Path) -> None:

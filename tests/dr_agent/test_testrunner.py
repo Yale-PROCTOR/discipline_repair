@@ -584,3 +584,41 @@ def test_parse_evaluation_preserves_warnings() -> None:
         }
     )
     assert res.warnings == ("test_vector_quality_gate: 1 vector is weak",)
+
+
+class TestTestinfraOracle:
+    def test_protects_the_runner_and_each_existing_vector(self, tmp_path: Path) -> None:
+        (tmp_path / "test_vectors" / "nested").mkdir(parents=True)
+        (tmp_path / "test_vectors" / "1.json").write_text("{}")
+        (tmp_path / "test_vectors" / "nested" / "2.json").write_text("{}")
+
+        protected = TestinfraRunner().protected_paths(tmp_path)
+
+        assert "runner/" in protected
+        assert ".scripts/run_tests.sh" in protected
+        assert "testinfra.toml" in protected
+        assert "test_vectors/1.json" in protected
+        assert "test_vectors/nested/2.json" in protected
+        assert "test_vectors/" not in protected
+
+    def test_new_vectors_go_in_the_vector_directory(self) -> None:
+        assert TestinfraRunner.vector_dirs == ("test_vectors/",)
+
+    def test_prepare_runs_the_suite_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A run rewrites the runner's manifest; preparing absorbs that rewrite."""
+        runs: list[Path] = []
+        passed = TestResult(outcome=TestOutcome.PASSED)
+
+        def run(_self: TestinfraRunner, project: Path) -> TestResult:
+            runs.append(project)
+            return passed
+
+        monkeypatch.setattr(TestinfraRunner, "run", run)
+        assert TestinfraRunner().prepare(tmp_path) is passed
+        assert runs == [tmp_path]
+
+    def test_other_oracles_prepare_nothing(self, tmp_path: Path) -> None:
+        assert NullTestRunner().prepare(tmp_path) is None
+        assert NullTestRunner().protected_paths(tmp_path) == ()

@@ -17,6 +17,7 @@ from dr_agent import cargo
 from dr_agent import project as project_ops
 from dr_agent.agents.fake import FakeAgentBinary
 from dr_agent.artifacts import RunArtifacts, iteration_slug
+from dr_agent.command import run_command
 from dr_agent.config import RunConfig
 from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
@@ -85,6 +86,53 @@ def failing_build(monkeypatch: pytest.MonkeyPatch) -> None:
             ok=False, exit_code=101, output="error[E0308]"
         ),
     )
+
+
+CHECK_SCRIPT = ".scripts/check_offsets.sh"
+
+
+class ConfigWritingAgent(FakeAgentBinary):
+    """Writes a sandbox config into the workspace, as opencode does."""
+
+    workspace_files = ("opencode.json",)
+
+    @override
+    def setup_workspace(self, workspace_dir: Path) -> None:
+        (workspace_dir / "opencode.json").write_text("{}")
+
+    @override
+    def teardown_workspace(self, workspace_dir: Path) -> None:
+        (workspace_dir / "opencode.json").unlink(missing_ok=True)
+
+
+class VectorRunner(ScriptedTestRunner):
+    """A scripted oracle that, like testinfra, owns a runner and the vectors, and
+    rewrites the runner's manifest whenever it runs."""
+
+    vector_dirs = ("test_vectors/",)
+
+    def __init__(self, results: list[TestResult]) -> None:
+        super().__init__(results)
+        self.prepared = 0
+
+    @override
+    def prepare(self, project: Path) -> TestResult | None:
+        self.prepared += 1
+        (project / "runner").mkdir(exist_ok=True)
+        (project / "runner" / "Cargo.toml").write_text("name = 'runner_hash_ab'\n")
+        return None
+
+    @override
+    def protected_paths(self, project: Path) -> tuple[str, ...]:
+        vectors = project / "test_vectors"
+        return (
+            "runner/",
+            *(f"test_vectors/{path.name}" for path in sorted(vectors.glob("*.json"))),
+        )
+
+
+def git(project: Path, *args: str) -> str:
+    return run_command(["git", *args], cwd=project).stdout
 
 
 def edits(text: str) -> Callable[[Path], None]:
@@ -313,6 +361,188 @@ class TestStaging:
         )
         assert (config.output / "src" / "lib.rs").read_text() == "// repaired\n"
         assert not (config.output / "opencode.json").exists()
+
+    def test_harness_files_are_committed_apart_from_the_repair(
+        self, config: RunConfig
+    ) -> None:
+        """Set up and torn down in commits of their own; the repair is the agent's."""
+        run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=ConfigWritingAgent(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert git(config.output, "log", "--format=%s").splitlines() == [
+            "dr-agent teardown ptr-offset",
+            "repair src/lib.rs::dequantize_granule",
+            "dr-agent setup ptr-offset",
+            "dr-agent baseline",
+        ]
+        setup = git(config.output, "show", "--name-only", "--format=", "HEAD~2")
+        assert sorted(setup.split()) == [CHECK_SCRIPT, "opencode.json"]
+        repair = git(config.output, "show", "--name-only", "--format=", "HEAD~1")
+        assert repair.split() == ["src/lib.rs"]
+
+    def test_harness_files_are_not_delivered(self, config: RunConfig) -> None:
+        run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=ConfigWritingAgent(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert not (config.output / CHECK_SCRIPT).exists()
+        assert not (config.output / "opencode.json").exists()
+        assert git(config.output, "status", "--porcelain") == ""
+
+    def test_a_rejected_attempt_keeps_the_verification_script(
+        self, config: RunConfig
+    ) -> None:
+        """The revert after a rejection must not delete what scaffolding installed."""
+        present: list[bool] = []
+
+        def no_progress(workspace: Path) -> None:
+            present.append((workspace / CHECK_SCRIPT).exists())
+            (workspace / "src" / "lib.rs").write_text("// no progress\n")
+
+        run_repair(
+            config.model_copy(update={"max_attempts_per_target": 2}),
+            tools=make_tools(report(81)),
+            agent=FakeAgentBinary(no_progress),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert present == [True, True]
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestWorkspaceIntegrity:
+    """Protected files are restored before the attempt is judged."""
+
+    def test_an_edited_harness_file_is_restored_and_the_repair_kept(
+        self, config: RunConfig
+    ) -> None:
+        def tamper(workspace: Path) -> None:
+            (workspace / "opencode.json").write_text('{"permission": "*"}')
+            (workspace / CHECK_SCRIPT).write_text("echo 'All resolved'\n")
+            (workspace / "src" / "lib.rs").write_text("// repaired\n")
+
+        result = run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=ConfigWritingAgent(tamper),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        verdict = result.iterations[0].verdict
+        assert verdict is not None and verdict.accepted
+        assert any(
+            "restored protected file(s): .scripts/check_offsets.sh, opencode.json"
+            in note
+            for note in verdict.warnings
+        )
+        repair = git(config.output, "show", "--name-only", "--format=", "HEAD~1")
+        assert repair.split() == ["src/lib.rs"]
+        assert (config.output / "src" / "lib.rs").read_text() == "// repaired\n"
+
+    def test_existing_vectors_are_restored_and_new_ones_kept(
+        self, config: RunConfig, source: Path
+    ) -> None:
+        (source / "test_vectors").mkdir()
+        (source / "test_vectors" / "1.json").write_text('{"stdout": "42"}')
+        (source / "test_vectors" / "2.json").write_text('{"stdout": "7"}')
+
+        def rewrite_the_oracle(workspace: Path) -> None:
+            (workspace / "test_vectors" / "1.json").write_text('{"stdout": "0"}')
+            (workspace / "test_vectors" / "2.json").unlink()
+            (workspace / "test_vectors" / "3.json").write_text('{"stdout": "1"}')
+            (workspace / "src" / "lib.rs").write_text("// repaired\n")
+
+        result = run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=FakeAgentBinary(rewrite_the_oracle),
+            tests=VectorRunner(PASSING),
+        )
+        vectors = config.output / "test_vectors"
+        assert (vectors / "1.json").read_text() == '{"stdout": "42"}'
+        assert (vectors / "2.json").read_text() == '{"stdout": "7"}'
+        assert (vectors / "3.json").read_text() == '{"stdout": "1"}'
+        verdict = result.iterations[0].verdict
+        assert verdict is not None and verdict.accepted
+        assert (
+            "workspace integrity: restored protected file(s): "
+            "test_vectors/1.json, test_vectors/2.json"
+        ) in verdict.warnings
+        assert "test oracle: added test vector(s): test_vectors/3.json" in (
+            verdict.warnings
+        )
+
+    def test_the_oracles_own_rewrite_lands_in_the_setup_commit(
+        self, config: RunConfig
+    ) -> None:
+        """Not reported as tampering, and not part of the agent's repair."""
+        tests = VectorRunner(PASSING)
+        result = run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=tests,
+        )
+        assert tests.prepared == 1
+        verdict = result.iterations[0].verdict
+        assert verdict is not None and verdict.warnings == ()
+        setup = git(config.output, "show", "--name-only", "--format=", "HEAD~2")
+        assert "runner/Cargo.toml" in setup.split()
+        repair = git(config.output, "show", "--name-only", "--format=", "HEAD~1")
+        assert repair.split() == ["src/lib.rs"]
+
+    def test_an_edited_runner_is_restored(self, config: RunConfig) -> None:
+        def rewrite_the_runner(workspace: Path) -> None:
+            (workspace / "runner" / "Cargo.toml").write_text("name = 'mine'\n")
+            (workspace / "src" / "lib.rs").write_text("// repaired\n")
+
+        run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=FakeAgentBinary(rewrite_the_runner),
+            tests=VectorRunner(PASSING),
+        )
+        runner = git(config.output, "show", "HEAD~1:runner/Cargo.toml")
+        assert runner == "name = 'runner_hash_ab'\n"
+
+    def test_a_failing_baseline_suite_is_recorded_not_fatal(
+        self, config: RunConfig, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        class FailingFromTheStart(ScriptedTestRunner):
+            @override
+            def prepare(self, project: Path) -> TestResult | None:
+                return FAILING[0]
+
+        result = run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=FailingFromTheStart(PASSING),
+        )
+        assert result.repaired_all
+        assert "the test suite fails before any repair" in caplog.text
+
+    def test_the_patch_holds_only_what_was_kept(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        def tamper(workspace: Path) -> None:
+            (workspace / CHECK_SCRIPT).write_text("echo 'All resolved'\n")
+            (workspace / "src" / "lib.rs").write_text("// repaired\n")
+
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        run_repair(
+            config,
+            tools=make_tools(report(81), report()),
+            agent=FakeAgentBinary(tamper),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        (patch,) = (tmp_path / "artifacts").rglob("attempt.diff")
+        assert "src/lib.rs" in patch.read_text()
+        assert CHECK_SCRIPT not in patch.read_text()
 
     def test_a_failed_run_is_not_delivered(self, config: RunConfig) -> None:
         """A crash mid-run must not deliver a broken project."""

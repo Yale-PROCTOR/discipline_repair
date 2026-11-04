@@ -143,7 +143,24 @@ def _iterate(
     checkpoints_enabled: bool,
     iteration_offset: int = 0,
 ) -> RunResult:
+    # Committed, so an agent's edit to the harness shows in the diff, and the
+    # revert of a rejected attempt restores it.
     tool.scaffold_workspace(workspace)
+    agent.setup_workspace(workspace)
+    oracle = tests.prepare(workspace)
+    if oracle is not None and oracle.blocks_acceptance:
+        logger.warning(
+            "[%s] the test suite fails before any repair: %s",
+            tool.name,
+            oracle.detail,
+        )
+    if checkpoints_enabled:
+        project_ops.checkpoint(workspace, f"dr-agent setup {tool.name}")
+    protected = (
+        *tool.workspace_files,
+        *agent.workspace_files,
+        *tests.protected_paths(workspace),
+    )
 
     baseline = tool.report(workspace)
     logger.info("[%s] baseline: %d occurrence(s)", tool.name, len(baseline.occurrences))
@@ -193,6 +210,30 @@ def _iterate(
             agent_run.exit_code,
             agent_run.duration_s,
         )
+        integrity: list[str] = []
+        if checkpoints_enabled:
+            changed = project_ops.changed_files(workspace)
+            restored = project_ops.protected_among(changed, protected)
+            added = [
+                path
+                for path in project_ops.protected_among(changed, tests.vector_dirs)
+                if path not in restored
+            ]
+            if added:
+                integrity.append(
+                    "test oracle: added test vector(s): " + ", ".join(added)
+                )
+            if restored:
+                logger.warning(
+                    "[%s] restoring protected file(s) the agent changed: %s",
+                    tool.name,
+                    ", ".join(restored),
+                )
+                project_ops.restore(workspace, restored)
+                integrity.append(
+                    "workspace integrity: restored protected file(s): "
+                    + ", ".join(restored)
+                )
         # Before the build, so the patch is the agent's work and nothing else.
         patch = project_ops.diff(workspace) if checkpoints_enabled else ""
 
@@ -202,6 +243,7 @@ def _iterate(
             tool=tool,
             tests=tests,
             before=current,
+            warnings=integrity,
         )
 
         record = IterationRecord(
@@ -247,6 +289,11 @@ def _iterate(
             )
             abandoned.add(target.label)
 
+    tool.teardown_workspace(workspace)
+    agent.teardown_workspace(workspace)
+    if checkpoints_enabled:
+        project_ops.checkpoint(workspace, f"dr-agent teardown {tool.name}")
+
     return RunResult(
         baseline=baseline,
         final=current,
@@ -289,6 +336,7 @@ def _assess(
     tool: DisciplineTool,
     tests: TestRunner,
     before: InstrumentationReport,
+    warnings: Sequence[str] = (),
 ) -> tuple[GateVerdict, InstrumentationReport | None]:
     """Gather our own evidence and judge the attempt.
 
@@ -298,26 +346,30 @@ def _assess(
 
     if not build.ok:
         verdict = evaluate(
-            before=before, after=None, build=build, tests=_BUILD_FAILED_TESTS
+            before=before,
+            after=None,
+            build=build,
+            tests=_BUILD_FAILED_TESTS,
+            warnings=warnings,
         )
         return verdict, None
 
     test_result = tests.run(workspace)
 
     after: InstrumentationReport | None
-    warnings: list[str] = list(test_result.warnings)
+    notes: list[str] = [*warnings, *test_result.warnings]
     try:
         after = tool.report(workspace)
     except InstrumentationError as error:
         logger.error("re-instrumentation failed: %s", error)
         after = None
-        warnings.append(f"re-instrumentation failed: {error}")
+        notes.append(f"re-instrumentation failed: {error}")
 
     verdict = evaluate(
         before=before,
         after=after,
         build=build,
         tests=test_result,
-        warnings=warnings,
+        warnings=notes,
     )
     return verdict, after

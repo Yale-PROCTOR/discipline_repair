@@ -56,11 +56,15 @@ class AxmViolationOccurrence(Occurrence):
         return f"{self.span.identity()} -- invalid {self.access} dereference{site_info}"
 
 
+_CHECK_SCRIPT = ".scripts/check_axm.sh"
+
+
 class AxmViolationTool(DisciplineTool):
     """Discipline tool for resolving aliasing XOR mutation (AXM) violations."""
 
     name = "axm-violation"
     instructions = _AXM_VIOLATION_INSTRUCTIONS
+    workspace_files = (_CHECK_SCRIPT,)
 
     def __init__(self, instrumentation: Instrumentation) -> None:
         self.instrumentation = instrumentation
@@ -75,9 +79,8 @@ class AxmViolationTool(DisciplineTool):
     ) -> None:
         if repo_root is None:
             repo_root = Path(__file__).resolve().parents[4]
-        scripts_dir = workspace / ".scripts"
-        scripts_dir.mkdir(parents=True, exist_ok=True)
-        script_path = scripts_dir / "check_axm.sh"
+        script_path = workspace / _CHECK_SCRIPT
+        script_path.parent.mkdir(parents=True, exist_ok=True)
         content = f"""\
 #!/usr/bin/env bash
 set -euo pipefail
@@ -93,7 +96,7 @@ exec uv run --directory "$DR_AGENT_REPO" \\
 
     @override
     def verification_command(self, target: Any) -> str | None:
-        cmd = ".scripts/check_axm.sh"
+        cmd = _CHECK_SCRIPT
         if getattr(target, "function", None):
             cmd += f" --function {target.function}"
         return cmd

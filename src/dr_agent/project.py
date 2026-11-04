@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from dr_agent.command import run_command
@@ -182,6 +182,42 @@ def diff(project: Path) -> str:
     """
     run_command(["git", "add", "--all", "--intent-to-add"], cwd=project)
     return run_command(["git", "diff", "HEAD"], cwd=project).stdout
+
+
+def changed_files(project: Path) -> list[str]:
+    """Paths changed since the last checkpoint, created and deleted ones included."""
+    run_command(["git", "add", "--all", "--intent-to-add"], cwd=project)
+    changed = run_command(
+        ["git", "diff", "--name-only", "--no-renames", "HEAD"], cwd=project
+    ).stdout
+    return sorted(line for line in changed.splitlines() if line)
+
+
+def protected_among(paths: Iterable[str], protected: Iterable[str]) -> list[str]:
+    """The `paths` covered by `protected`: an exact path, or a directory with `/`."""
+    rules = tuple(protected)
+    return sorted(
+        path
+        for path in paths
+        if any(
+            path.startswith(rule) if rule.endswith("/") else path == rule
+            for rule in rules
+        )
+    )
+
+
+def restore(project: Path, paths: Iterable[str]) -> None:
+    """Return `paths` to their state at the last checkpoint.
+
+    A path the checkpoint does not hold was created since, and is removed.
+    """
+    for path in paths:
+        if run_command(["git", "checkout", "HEAD", "--", path], cwd=project).ok:
+            continue
+        run_command(
+            ["git", "rm", "--cached", "--force", "--quiet", "--", path], cwd=project
+        )
+        (project / path).unlink(missing_ok=True)
 
 
 def checkpoint(project: Path, message: str = CHECKPOINT_MESSAGE) -> bool:

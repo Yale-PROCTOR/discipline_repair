@@ -19,9 +19,30 @@ class TestRunner(abc.ABC):
 
     name: str
 
+    vector_dirs: tuple[str, ...] = ()
+    """Where the oracle reads its test vectors, relative to the project, with a
+    trailing `/`.  A vector added there is kept; one already there is protected."""
+
     @abc.abstractmethod
     def run(self, project: Path) -> TestResult:
         """Execute the test suite against a built `project`."""
+
+    def prepare(self, project: Path) -> TestResult | None:
+        """Leave the oracle's own files in `project` as its runs leave them.
+
+        Called once per tool before the setup checkpoint, so later runs change
+        nothing.  Returns the result of any run it made.
+        """
+        del project
+        return None
+
+    def protected_paths(self, project: Path) -> tuple[str, ...]:
+        """The oracle's own files in `project`, which the agent may not change.
+
+        Relative to the project; a trailing `/` covers a whole directory.
+        """
+        del project
+        return ()
 
 
 def default_testinfra_root() -> Path:
@@ -251,6 +272,7 @@ class TestinfraRunner(TestRunner):
     __test__ = False
 
     name: str = "testinfra"
+    vector_dirs = ("test_vectors/",)
 
     def __init__(
         self,
@@ -268,6 +290,30 @@ class TestinfraRunner(TestRunner):
     @property
     def root(self) -> Path:
         return self._root
+
+    @override
+    def prepare(self, project: Path) -> TestResult | None:
+        # Every `testinfra run` rewrites `runner/Cargo.{toml,lock}` for the
+        # project's path (notes/issues/04).  One run here puts that in the setup
+        # checkpoint, so the runner can be protected afterwards.
+        return self.run(project)
+
+    @override
+    def protected_paths(self, project: Path) -> tuple[str, ...]:
+        vectors = sorted(
+            path.relative_to(project).as_posix()
+            for directory in self.vector_dirs
+            if (project / directory).is_dir()
+            for path in (project / directory).rglob("*")
+            if path.is_file()
+        )
+        return (
+            "runner/",
+            ".scripts/run_tests.sh",
+            "testinfra.toml",
+            "proctor.toml",
+            *vectors,
+        )
 
     @override
     def run(self, project: Path) -> TestResult:

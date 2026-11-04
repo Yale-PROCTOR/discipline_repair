@@ -36,9 +36,17 @@ class AgentBinary(abc.ABC):
 
     name: str
 
+    workspace_files: tuple[str, ...] = ()
+    """Paths, relative to the workspace, that `setup_workspace` writes there.  The
+    agent may not change them; `teardown_workspace` removes them."""
+
     @abc.abstractmethod
     def run(self, prompt: str, workspace: Path, timeout_s: float) -> AgentRun:
         """Invoke the agent against `workspace` and return the completed run."""
+
+    def setup_workspace(self, workspace_dir: Path) -> None:
+        """Hook for agent-specific workspace configuration (e.g. sandbox configs)."""
+        del workspace_dir
 
     def teardown_workspace(self, workspace_dir: Path) -> None:
         """Hook for agent-specific workspace teardown upon run finalization."""
@@ -61,15 +69,6 @@ class BaseAgentBinary(AgentBinary):
     """Abstract base class for coding agents managing prompt lifecycle."""
 
     name: str
-
-    def setup_workspace(self, workspace_dir: Path) -> None:
-        """Hook for agent-specific workspace configuration (e.g. sandbox configs)."""
-        del workspace_dir
-
-    @override
-    def teardown_workspace(self, workspace_dir: Path) -> None:
-        """Hook for agent-specific workspace teardown upon run finalization."""
-        del workspace_dir
 
     def get_environment(self, workspace_dir: Path) -> dict[str, str] | None:
         """Hook for agent-specific process environment variables."""

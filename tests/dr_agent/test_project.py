@@ -7,12 +7,15 @@ import pytest
 from dr_agent.command import run_command
 from dr_agent.project import (
     WorkspaceError,
+    changed_files,
     checkpoint,
     clean_workdir,
     deliver,
     diff,
     init_checkpoint,
     prepare_workspace,
+    protected_among,
+    restore,
     revert,
     stage_copy,
 )
@@ -324,3 +327,41 @@ class TestDiff:
         workspace = prepare_workspace(source, tmp_path / "out")
         init_checkpoint(workspace)
         assert diff(workspace) == ""
+
+
+class TestProtectedFiles:
+    def test_changed_files_include_created_and_deleted(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+
+        (workspace / "src" / "lib.rs").unlink()
+        (workspace / "src" / "new.rs").write_text("\n")
+        assert changed_files(workspace) == ["src/lib.rs", "src/new.rs"]
+
+    def test_a_rule_names_a_file_or_a_directory(self) -> None:
+        paths = ["opencode.json", "test_vectors/1.json", "test_vectors_old.json"]
+        rules = ("opencode.json", "test_vectors/")
+        assert protected_among(paths, rules) == [
+            "opencode.json",
+            "test_vectors/1.json",
+        ]
+
+    def test_restore_undoes_edits_deletions_and_creations(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(source, tmp_path / "out")
+        (workspace / "keep.txt").write_text("original\n")
+        (workspace / "gone.txt").write_text("original\n")
+        init_checkpoint(workspace)
+
+        (workspace / "keep.txt").write_text("tampered\n")
+        (workspace / "gone.txt").unlink()
+        (workspace / "added.txt").write_text("planted\n")
+        restore(workspace, changed_files(workspace))
+
+        assert (workspace / "keep.txt").read_text() == "original\n"
+        assert (workspace / "gone.txt").read_text() == "original\n"
+        assert not (workspace / "added.txt").exists()
+        assert changed_files(workspace) == []
