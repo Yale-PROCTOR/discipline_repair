@@ -41,9 +41,13 @@ class RunConfig(BaseModel):
 
     Both entry points build one of these and nothing else: the CLI from its flags,
     the stage from its input envelope.
+
+    Unknown keys are refused: the stage's `config` table is addressed to this
+    stage alone, so a key it does not know is a typo or an outdated name, and
+    dropping it silently would run with a setting nobody asked for.
     """
 
-    model_config = ConfigDict(frozen=True, extra="ignore")
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     rust_project: Path
     """Input Rust project.  Never modified in place."""

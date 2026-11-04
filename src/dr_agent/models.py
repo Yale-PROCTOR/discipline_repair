@@ -17,7 +17,7 @@ TargetScope = Literal["file", "function"]
 class InstrumentationReport(BaseModel):
     """The outcome of instrumenting a project and exercising it with the tests."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     occurrences: tuple[Occurrence, ...] = ()
     raw: dict[str, Any] | None = None
@@ -62,7 +62,7 @@ class RepairTarget(BaseModel):
     file-level target either way.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     file: Path
     function: str | None
@@ -78,7 +78,7 @@ class RepairTarget(BaseModel):
 
 
 class BuildResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     ok: bool
     exit_code: int
@@ -97,7 +97,7 @@ class TestOutcome(StrEnum):
 class TestResult(BaseModel):
     __test__ = False
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     outcome: TestOutcome
     detail: str = ""
@@ -122,7 +122,7 @@ class TestResult(BaseModel):
 
 
 class AgentMetrics(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
     __test__ = False
 
     total_tokens: int = 0
@@ -149,7 +149,7 @@ class AgentMetrics(BaseModel):
 class AgentRun(BaseModel):
     """The result of one coding-agent invocation."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     binary: str
     exit_code: int
@@ -183,7 +183,7 @@ class GateVerdict(BaseModel):
     Produced independently of anything the agent claims about its own work.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     decision: GateDecision
     build: BuildResult
@@ -206,7 +206,7 @@ class GateVerdict(BaseModel):
 
 
 class IterationRecord(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     index: int
     target: RepairTarget
@@ -218,7 +218,7 @@ class IterationRecord(BaseModel):
 class RunResult(BaseModel):
     """The outcome of a whole discipline-repair run."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     baseline: InstrumentationReport
     final: InstrumentationReport

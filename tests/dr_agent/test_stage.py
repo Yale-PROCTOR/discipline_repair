@@ -319,7 +319,7 @@ class TestFailure:
     def test_a_bad_config_value_is_a_failure_not_a_crash(
         self, envelope: Envelope
     ) -> None:
-        envelope.write(config={"agent": "fake", "max_iterations": 0})
+        envelope.write(config={"agent": "fake", "max_attempts_per_target": 0})
         assert envelope.run() == 1
         assert envelope.result().status == "failure"
 
@@ -336,16 +336,19 @@ class TestFailure:
 
 
 class TestConfigTable:
-    def test_unknown_keys_are_ignored(self, envelope: Envelope) -> None:
-        """The config table evolves additively, like the envelope around it."""
+    def test_an_unknown_key_is_refused_by_name(self, envelope: Envelope) -> None:
+        """The table is this stage's own: an unknown key is a typo or outdated."""
         envelope.write(
             config={
                 "agent": "fake",
                 "replay": envelope.reports(CLEAN),
-                "invented_later": 12,
+                "max_iterations": 3,
             }
         )
-        assert envelope.run() == 0
+        assert envelope.run() == 1
+        result = envelope.result()
+        assert result.status == "failure"
+        assert "max_iterations" in (result.error or "")
 
     def test_what_took_effect_is_reported(self, envelope: Envelope) -> None:
         envelope.write(

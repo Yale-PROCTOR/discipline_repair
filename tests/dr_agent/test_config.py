@@ -29,12 +29,23 @@ def test_run_config_via_model_validate(tmp_path: Path) -> None:
         "agent": "fake",
         "model": "test-model-1",
         "max_attempts_per_target": 4,
-        "unknown_extra_field": "should_be_ignored",
     }
     config = RunConfig.model_validate(raw)
     assert config.agent == "fake"
     assert config.model == "test-model-1"
     assert config.max_attempts_per_target == 4
+
+
+def test_run_config_refuses_unknown_keys(tmp_path: Path) -> None:
+    """A typo or an outdated name must not silently fall back to a default."""
+    with pytest.raises(ValidationError, match="analyzer_root"):
+        RunConfig.model_validate(
+            {
+                "rust_project": tmp_path / "in",
+                "output": tmp_path / "out",
+                "analyzer_root": tmp_path / "ptr",
+            }
+        )
 
 
 def test_run_config_under(tmp_path: Path) -> None:

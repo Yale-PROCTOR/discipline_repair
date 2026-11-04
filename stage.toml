@@ -16,7 +16,7 @@ rule_set     = "unused"
 rust_project = true
 rule_set     = false
 
-# Documentation only; the stage validates its own config and ignores keys it does not know.
+# Documentation only; the stage validates its own config and refuses keys it does not know.
 [config]
 agent = { type = "string", default = "opencode", doc = "coding agent binary to drive: opencode, claude-code, antigravity, or fake" }
 model = { type = "string", default = "", doc = "pin the agent to this model; its own default when unset" }

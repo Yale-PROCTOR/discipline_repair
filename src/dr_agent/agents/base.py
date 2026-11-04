@@ -7,8 +7,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, override
 
-from pydantic import BaseModel, ConfigDict
-
 from dr_agent import command
 from dr_agent.models import AgentMetrics, AgentRun
 
@@ -61,18 +59,6 @@ class AgentBinary(abc.ABC):
     def teardown_workspace(self, workspace_dir: Path) -> None:
         """Hook for agent-specific workspace teardown upon run finalization."""
         del workspace_dir
-
-
-class AgentExecutionResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
-    __test__ = False
-
-    success: bool
-    exit_code: int
-    stdout: str
-    stderr: str
-    duration_s: float
-    error_message: str = ""
 
 
 class BaseAgentBinary(AgentBinary):

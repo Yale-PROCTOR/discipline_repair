@@ -639,7 +639,7 @@ class TestEvidence:
     ) -> None:
         artifacts = RunArtifacts(tmp_path / "artifacts")
         run_repair(
-            config.model_copy(update={"max_iterations": 1}),
+            config.model_copy(update={"max_attempts_per_target": 1}),
             tools=make_tools(report(81)),
             agent=FakeAgentBinary(edits("// no progress\n"), stdout="I fixed it."),
             tests=ScriptedTestRunner(PASSING),
@@ -676,7 +676,7 @@ class TestEvidence:
                 return super().run(prompt, workspace, timeout_s, transcript=transcript)
 
         run_repair(
-            config.model_copy(update={"max_iterations": 1}),
+            config.model_copy(update={"max_attempts_per_target": 1}),
             tools=make_tools(report(81)),
             agent=Watching(edits("// no progress\n"), stdout="streamed"),
             tests=ScriptedTestRunner(PASSING),
@@ -706,7 +706,7 @@ class TestEvidence:
                 return run.model_copy(update={"stderr": stderr})
 
         run_repair(
-            config.model_copy(update={"max_iterations": 1}),
+            config.model_copy(update={"max_attempts_per_target": 1}),
             tools=make_tools(report(81)),
             agent=Noisy(edits("// no progress\n")),
             tests=ScriptedTestRunner(PASSING),
@@ -723,7 +723,7 @@ class TestEvidence:
         """`revert` destroys the agent's work; the diff is the only record of it."""
         artifacts = RunArtifacts(tmp_path / "artifacts")
         run_repair(
-            config.model_copy(update={"max_iterations": 1}),
+            config.model_copy(update={"max_attempts_per_target": 1}),
             tools=make_tools(report(81)),
             agent=FakeAgentBinary(edits("// no progress\n")),
             tests=ScriptedTestRunner(PASSING),
