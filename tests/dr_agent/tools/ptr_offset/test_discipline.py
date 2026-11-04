@@ -83,3 +83,13 @@ def test_ptr_offset_tool_verification_command() -> None:
         occurrences=(),
     )
     assert tool.verification_command(target_without_fn) == ".scripts/check_offsets.sh"
+
+
+def test_the_check_script_follows_the_debug_info_setting(tmp_path: Path) -> None:
+    """The agent's checks must build as the gate's do, or each call rebuilds."""
+    for debuginfo in (True, False):
+        PtrOffsetTool(DummyInstrumentation(), debuginfo=debuginfo).scaffold_workspace(
+            tmp_path, repo_root=tmp_path / "repo"
+        )
+        content = (tmp_path / ".scripts" / "check_offsets.sh").read_text()
+        assert ("--no-debuginfo" in content) is not debuginfo

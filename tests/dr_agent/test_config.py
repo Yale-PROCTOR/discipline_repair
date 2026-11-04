@@ -17,6 +17,7 @@ def test_run_config_defaults(tmp_path: Path) -> None:
     assert config.model is None
     assert config.max_attempts_per_target == 2
     assert config.group_by == "file"
+    assert config.debuginfo is True
     assert set(config.tools) <= {"ptr-offset", "axm-violation"}
     assert config.test_runner == "testinfra"
 
@@ -94,3 +95,21 @@ def test_run_config_validates_group_by(tmp_path: Path) -> None:
                 "group_by": "module",
             }
         )
+
+
+def test_function_targets_need_debug_info(tmp_path: Path) -> None:
+    """Without it no function is recovered and every target is file level."""
+    with pytest.raises(ValidationError, match="needs debuginfo"):
+        RunConfig(
+            rust_project=tmp_path / "in",
+            output=tmp_path / "out",
+            group_by="function",
+            debuginfo=False,
+        )
+
+
+def test_file_targets_do_without_debug_info(tmp_path: Path) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in", output=tmp_path / "out", debuginfo=False
+    )
+    assert config.debuginfo is False

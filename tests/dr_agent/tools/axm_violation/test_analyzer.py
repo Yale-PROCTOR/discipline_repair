@@ -389,6 +389,29 @@ class TestAxmViolationAnalyzer:
         assert "CARGO_TARGET_DIR" in env
         assert "LLVM_PROFILE_FILE" in env
 
+    def test_the_test_run_builds_with_debug_info(
+        self, project: Path, tool: FakeTool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without it the backtraces name no function and carry no location."""
+        monkeypatch.delenv("CARGO_PROFILE_RELEASE_DEBUG", raising=False)
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        assert tool.phase("run")[2]["CARGO_PROFILE_RELEASE_DEBUG"] == "true"
+
+    def test_an_inherited_setting_does_not_turn_debug_info_off(
+        self, project: Path, tool: FakeTool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The agent's shell is inherited; the run's setting must still win."""
+        monkeypatch.setenv("CARGO_PROFILE_RELEASE_DEBUG", "false")
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        assert tool.phase("run")[2]["CARGO_PROFILE_RELEASE_DEBUG"] == "true"
+
+    def test_debug_info_can_be_left_out(
+        self, project: Path, tool: FakeTool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("CARGO_PROFILE_RELEASE_DEBUG", raising=False)
+        AxmViolationAnalyzer(Path("/opt/analyzer"), debuginfo=False).report(project)
+        assert "CARGO_PROFILE_RELEASE_DEBUG" not in tool.phase("run")[2]
+
     def test_the_exercise_pass_sets_analyzer_log_file(
         self, project: Path, tool: FakeTool
     ) -> None:
@@ -672,3 +695,18 @@ def test_default_root() -> None:
     assert root.name == "axm_violation_analyzer"
     assert (root / "instrumenter").is_dir()
     assert (root / "runtime").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"), [((), "true"), (("--no-debuginfo",), None)]
+)
+def test_the_cli_controls_debug_info(
+    project: Path,
+    tool: FakeTool,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+    expected: str | None,
+) -> None:
+    monkeypatch.delenv("CARGO_PROFILE_RELEASE_DEBUG", raising=False)
+    assert analyzer_mod.main(["--rust-project", str(project), "--json", *flags]) == 0
+    assert tool.phase("run")[2].get("CARGO_PROFILE_RELEASE_DEBUG") == expected

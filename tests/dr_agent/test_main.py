@@ -166,6 +166,10 @@ class TestExitCode:
     def test_a_refused_configuration_exits_one(self, run: Run) -> None:
         assert run.invoke(CLEAN, extra=["--max-attempts", "0"]) == 1
 
+    def test_function_targets_without_debug_info_are_refused(self, run: Run) -> None:
+        extra = ["--group-by", "function", "--no-debuginfo"]
+        assert run.invoke(CLEAN, extra=extra) == 1
+
 
 class TestTheEnvelope:
     def test_a_completed_run_is_a_success(self, run: Run) -> None:
@@ -248,6 +252,15 @@ def test_build_cli_config(tmp_path: Path) -> None:
     )
     config = build_cli_config(args)
     assert config.group_by == "function"
+    assert config.debuginfo is True
+    assert (
+        build_cli_config(
+            build_parser().parse_args(
+                ["--rust-project", "in", "--run-dir", "run", "--no-debuginfo"]
+            )
+        ).debuginfo
+        is False
+    )
     assert config.agent == "fake"
     assert config.model == "test-model"
     assert config.max_attempts_per_target == 3

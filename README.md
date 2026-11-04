@@ -82,6 +82,10 @@ uv run dr-agent --rust-project <project> --run-dir <directory> --tools ptr-offse
 # One repair attempt per function instead of per file (default: --group-by file)
 uv run dr-agent --rust-project <project> --run-dir <directory> --group-by function
 
+# Skip debug info in the instrumented build (functions are then not recovered;
+# not allowed with --group-by function)
+uv run dr-agent --rust-project <project> --run-dir <directory> --no-debuginfo
+
 # Offline deterministic replay (requires no agent binary, LLM API, or compilers)
 uv run dr-agent \
   --rust-project <project> \

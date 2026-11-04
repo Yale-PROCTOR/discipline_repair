@@ -113,6 +113,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="maximum repair attempts per target before abandonment",
     )
     parser.add_argument(
+        "--no-debuginfo",
+        dest="debuginfo",
+        action="store_false",
+        help=(
+            "build the instrumented project without debug info; enclosing "
+            "functions are not recovered (not with --group-by function)"
+        ),
+    )
+    parser.add_argument(
         "--keep-instrument-workspaces",
         action="store_true",
         help="retain each staged copy the analyzer builds, cargo output included",
@@ -160,6 +169,7 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         axm_analyzer_root=args.axm_analyzer_root,
         test_runner=args.test_runner,
         testinfra_root=args.testinfra_root,
+        debuginfo=args.debuginfo,
         keep_instrument_workspaces=args.keep_instrument_workspaces,
     )
 

@@ -435,6 +435,7 @@ class TestConfigTable:
                 "testinfra_root": str(envelope.root / "testinfra_root"),
                 "keep_instrument_workspaces": True,
                 "group_by": "function",
+                "debuginfo": True,
                 "replay": envelope.reports(CLEAN),
             }
         )
@@ -451,6 +452,7 @@ class TestConfigTable:
         )
         assert recorded_config["keep_instrument_workspaces"] is True
         assert recorded_config["group_by"] == "function"
+        assert recorded_config["debuginfo"] is True
 
 
 def _stage_input(tmp_path: Path, **config: object) -> StageInput:

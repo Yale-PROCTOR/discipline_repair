@@ -66,8 +66,12 @@ class AxmViolationTool(DisciplineTool):
     instructions = _AXM_VIOLATION_INSTRUCTIONS
     workspace_files = (_CHECK_SCRIPT,)
 
-    def __init__(self, instrumentation: Instrumentation) -> None:
+    def __init__(
+        self, instrumentation: Instrumentation, *, debuginfo: bool = True
+    ) -> None:
         self.instrumentation = instrumentation
+        self.debuginfo = debuginfo
+        """Whether the agent's check script builds with debug info, as the gate does."""
 
     @override
     def report(self, project: Path) -> InstrumentationReport:
@@ -81,6 +85,7 @@ class AxmViolationTool(DisciplineTool):
             repo_root = Path(__file__).resolve().parents[4]
         script_path = workspace / _CHECK_SCRIPT
         script_path.parent.mkdir(parents=True, exist_ok=True)
+        flags = "" if self.debuginfo else " --no-debuginfo"
         content = f"""\
 #!/usr/bin/env bash
 set -euo pipefail
@@ -89,7 +94,7 @@ PROJECT_DIR="$(realpath "$SCRIPT_DIR/..")"
 DR_AGENT_REPO="${{PROCTOR_DR_AGENT_ROOT:-{repo_root}}}"
 
 exec uv run --directory "$DR_AGENT_REPO" \\
-    axm-violation-analyzer --rust-project "$PROJECT_DIR" "$@"
+    axm-violation-analyzer --rust-project "$PROJECT_DIR"{flags} "$@"
 """
         script_path.write_text(content, encoding="utf-8")
         script_path.chmod(0o755)

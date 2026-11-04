@@ -187,6 +187,7 @@ class PtrOffsetAnalyzer(Instrumentation):
         toolchain: str | None = None,
         timeout_s: float = 900.0,
         artifacts: Path | None = None,
+        debuginfo: bool = True,
     ) -> None:
         self._root = root if root is not None else default_root()
         self._testinfra_root = (testinfra_root or default_testinfra_root()).resolve()
@@ -194,6 +195,7 @@ class PtrOffsetAnalyzer(Instrumentation):
         self._toolchain = toolchain
         self._timeout_s = timeout_s
         self._artifacts = artifacts
+        self._debuginfo = debuginfo
         self._built: str | None = None
         self._calls = 0
 
@@ -310,6 +312,11 @@ class PtrOffsetAnalyzer(Instrumentation):
         profdata_dir = project.resolve() / "target" / "profdata"
         profdata_dir.mkdir(parents=True, exist_ok=True)
         env["LLVM_PROFILE_FILE"] = str(profdata_dir / "%m_%p.profraw")
+        if self._debuginfo:
+            # testinfra builds `--release`, which has no debug info: the runtime's
+            # backtraces then carry neither locations nor the right symbols, and
+            # `enclosing_function` recovers nothing.
+            env["CARGO_PROFILE_RELEASE_DEBUG"] = "true"
         return env
 
     def _keep(self, exercise: CommandResult, *, log: Path) -> None:
@@ -515,6 +522,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="artifacts directory to save run logs and outputs",
     )
+    parser.add_argument(
+        "--no-debuginfo",
+        dest="debuginfo",
+        action="store_false",
+        help="build without debug info; the enclosing functions are not recovered",
+    )
     return parser
 
 
@@ -532,6 +545,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         toolchain=args.toolchain,
         timeout_s=args.timeout_s,
         artifacts=args.artifacts_dir,
+        debuginfo=args.debuginfo,
     )
 
     try:

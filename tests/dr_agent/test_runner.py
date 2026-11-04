@@ -91,6 +91,32 @@ def test_each_tool_keeps_its_instrumentation_under_its_name(
     assert kept == {name: artifacts.root / "instrument" / name for name in selected}
 
 
+@pytest.mark.parametrize("debuginfo", [True, False])
+def test_the_debug_info_setting_reaches_analyzers_and_check_scripts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, debuginfo: bool
+) -> None:
+    seen: list[bool] = []
+
+    def build(*_args: Any, debuginfo: bool, **_kwargs: Any) -> Any:
+        seen.append(debuginfo)
+
+    monkeypatch.setattr(runner_mod, "PtrOffsetAnalyzer", build)
+    monkeypatch.setattr(runner_mod, "AxmViolationAnalyzer", build)
+    config = RunConfig(
+        rust_project=tmp_path / "in",
+        output=tmp_path / "out",
+        tools=("ptr-offset", "axm-violation"),
+        debuginfo=debuginfo,
+    )
+
+    tools = active_tools_for(config, RunArtifacts(tmp_path / "artifacts"))
+
+    assert seen == [debuginfo, debuginfo]
+    for tool in tools:
+        assert isinstance(tool, PtrOffsetTool | AxmViolationTool)
+        assert tool.debuginfo is debuginfo
+
+
 def test_active_tools_unknown(tmp_path: Path) -> None:
     config = RunConfig(
         rust_project=tmp_path / "in",

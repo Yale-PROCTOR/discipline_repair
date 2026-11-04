@@ -93,8 +93,9 @@ def active_tools_for(
                     test_vectors=config.test_vectors,
                     timeout_s=config.instrument_timeout_s,
                     artifacts=art_dir,
+                    debuginfo=config.debuginfo,
                 )
-            tools.append(PtrOffsetTool(instrumentation))
+            tools.append(PtrOffsetTool(instrumentation, debuginfo=config.debuginfo))
         elif tool_name == "axm-violation":
             if config.replay:
                 instrumentation = ReplayInstrumentation.from_files(config.replay)
@@ -106,8 +107,9 @@ def active_tools_for(
                     test_vectors=config.test_vectors,
                     timeout_s=config.instrument_timeout_s,
                     artifacts=art_dir,
+                    debuginfo=config.debuginfo,
                 )
-            tools.append(AxmViolationTool(instrumentation))
+            tools.append(AxmViolationTool(instrumentation, debuginfo=config.debuginfo))
         else:
             raise ValueError(f"unknown discipline repair tool: {tool_name!r}")
     return tuple(tools)

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from dr_agent.models import TargetScope
 
@@ -103,6 +103,13 @@ class RunConfig(BaseModel):
     testinfra_root: Path | None = None
     """`test_infrastructure` checkout.  The vendored copy when unset."""
 
+    debuginfo: bool = True
+    """Build the instrumented project with debug info.
+
+    Without it the enclosing function of an occurrence is not recovered: targets
+    cannot be grouped by function, and occurrences are identified by their line.
+    """
+
     keep_instrument_workspaces: bool = False
 
     workdir: Path | None = None
@@ -110,6 +117,15 @@ class RunConfig(BaseModel):
 
     artifacts_dir: Path | None = None
     """Where the run's evidence goes."""
+
+    @model_validator(mode="after")
+    def _functions_need_debuginfo(self) -> RunConfig:
+        if self.group_by == "function" and not self.debuginfo:
+            raise ValueError(
+                "group_by 'function' needs debuginfo: without it no function is "
+                "recovered and every target would be file level"
+            )
+        return self
 
     @classmethod
     def under(cls, run_dir: Path, **options: Any) -> RunConfig:
