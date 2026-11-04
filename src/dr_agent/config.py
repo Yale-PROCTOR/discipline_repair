@@ -78,12 +78,12 @@ class RunConfig(BaseModel):
     replay: tuple[Path, ...] = ()
     """Recorded reports, replayed in place of the instrumentation tool."""
 
-    tools: tuple[str, ...] = ("ptr-offset",)
+    tools: tuple[str, ...] = ("ptr-offset", "axm-violation")
     """Active discipline repair tools to run in sequence
     (e.g. 'ptr-offset', 'axm-violation').
     """
 
-    analyzer_root: Path | None = None
+    ptr_offset_analyzer_root: Path | None = None
     """`ptr_offset_analyzer` checkout.  The vendored copy when unset."""
 
     axm_analyzer_root: Path | None = None

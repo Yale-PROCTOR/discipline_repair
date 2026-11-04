@@ -153,7 +153,7 @@ class TestExitCode:
     @pytest.mark.usefixtures("passing_build")
     def test_a_partial_repair_still_exits_zero(self, run: Run) -> None:
         """The residue is in `metrics`; the exit code only says whether we finished."""
-        assert run.invoke(ONE_SITE) == 0
+        assert run.invoke(ONE_SITE, extra=["--tools", "ptr-offset"]) == 0
 
         metrics = run.result().metrics
         assert metrics["repaired_all"] is False

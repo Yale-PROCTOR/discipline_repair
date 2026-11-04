@@ -86,13 +86,9 @@ def active_tools_for(
             if config.replay:
                 instrumentation = ReplayInstrumentation.from_files(config.replay)
             else:
-                art_dir = (
-                    artifacts.path("instrument")
-                    if len(config.tools) == 1
-                    else artifacts.path("instrument/ptr_offset")
-                )
+                art_dir = artifacts.path(f"instrument/{tool_name}")
                 instrumentation = PtrOffsetAnalyzer(
-                    config.analyzer_root,
+                    config.ptr_offset_analyzer_root,
                     testinfra_root=config.testinfra_root,
                     test_vectors=config.test_vectors,
                     timeout_s=config.instrument_timeout_s,
@@ -103,11 +99,7 @@ def active_tools_for(
             if config.replay:
                 instrumentation = ReplayInstrumentation.from_files(config.replay)
             else:
-                art_dir = (
-                    artifacts.path("instrument")
-                    if len(config.tools) == 1
-                    else artifacts.path("instrument/axm_violation")
-                )
+                art_dir = artifacts.path(f"instrument/{tool_name}")
                 instrumentation = AxmViolationAnalyzer(
                     config.axm_analyzer_root,
                     testinfra_root=config.testinfra_root,

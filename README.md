@@ -149,7 +149,7 @@ The only outputs are the exit code and the corresponding artifacts of the format
       config.json        run configuration used
       baseline.json      initial combined instrumentation report
       report.json        full final outcome
-      instrument/        instrumentation outputs per pass (or instrument/<tool>/)
+      instrument/<tool>/ instrumentation outputs per pass, per tool
       iterations/NN-<target>/
                          prompt.md, before.json, after.json, verdict.json,
                          agent.jsonl, agent.log, attempt.diff

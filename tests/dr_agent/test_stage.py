@@ -233,7 +233,13 @@ class TestPartialRepair:
         self, envelope: Envelope
     ) -> None:
         """The project still builds, so a partial repair is worth passing on."""
-        envelope.write(config={"agent": "fake", "replay": envelope.reports(ONE_SITE)})
+        envelope.write(
+            config={
+                "agent": "fake",
+                "tools": ["ptr-offset"],
+                "replay": envelope.reports(ONE_SITE),
+            }
+        )
         assert envelope.run() == 0
 
         result = envelope.result()
@@ -245,7 +251,11 @@ class TestPartialRepair:
 
     def test_a_full_repair_says_so(self, envelope: Envelope) -> None:
         envelope.write(
-            config={"agent": "fake", "replay": envelope.reports(ONE_SITE, CLEAN)}
+            config={
+                "agent": "fake",
+                "tools": ["ptr-offset"],
+                "replay": envelope.reports(ONE_SITE, CLEAN),
+            }
         )
         envelope.run()
 
@@ -421,7 +431,7 @@ class TestConfigTable:
         envelope.write(
             config={
                 "agent": "fake",
-                "analyzer_root": str(envelope.root / "ptr_root"),
+                "ptr_offset_analyzer_root": str(envelope.root / "ptr_root"),
                 "testinfra_root": str(envelope.root / "testinfra_root"),
                 "keep_instrument_workspaces": True,
                 "replay": envelope.reports(CLEAN),
@@ -432,7 +442,9 @@ class TestConfigTable:
         recorded_config = json.loads(
             (envelope.artifacts / "config.json").read_text(encoding="utf-8")
         )
-        assert recorded_config["analyzer_root"] == str(envelope.root / "ptr_root")
+        assert recorded_config["ptr_offset_analyzer_root"] == str(
+            envelope.root / "ptr_root"
+        )
         assert recorded_config["testinfra_root"] == str(
             envelope.root / "testinfra_root"
         )

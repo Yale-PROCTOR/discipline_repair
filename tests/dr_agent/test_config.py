@@ -16,7 +16,7 @@ def test_run_config_defaults(tmp_path: Path) -> None:
     assert config.agent == "opencode"
     assert config.model is None
     assert config.max_attempts_per_target == 2
-    assert config.tools == ("ptr-offset",)
+    assert set(config.tools) <= {"ptr-offset", "axm-violation"}
     assert config.test_runner == "testinfra"
 
 

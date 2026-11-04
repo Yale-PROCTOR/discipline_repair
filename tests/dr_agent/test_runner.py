@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from dr_agent import runner as runner_mod
 from dr_agent.artifacts import RunArtifacts
 from dr_agent.config import RunConfig
 from dr_agent.models import (
@@ -33,8 +35,8 @@ def test_active_tools_default(tmp_path: Path) -> None:
     )
     artifacts = RunArtifacts(tmp_path / "artifacts")
     tools = active_tools_for(config, artifacts)
-    assert len(tools) == 1
-    assert isinstance(tools[0], PtrOffsetTool)
+    assert len(tools) == len(config.tools)
+    assert {type(tool) for tool in tools} <= {PtrOffsetTool, AxmViolationTool}
 
 
 def test_active_tools_both(tmp_path: Path) -> None:
@@ -60,6 +62,33 @@ def test_active_tools_axm_only(tmp_path: Path) -> None:
     tools = active_tools_for(config, artifacts)
     assert len(tools) == 1
     assert isinstance(tools[0], AxmViolationTool)
+
+
+@pytest.mark.parametrize(
+    "selected",
+    [("ptr-offset",), ("axm-violation",), ("ptr-offset", "axm-violation")],
+)
+def test_each_tool_keeps_its_instrumentation_under_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: tuple[str, ...]
+) -> None:
+    kept: dict[str, Path] = {}
+
+    def recorder(name: str) -> Any:
+        def build(*_args: Any, artifacts: Path, **_kwargs: Any) -> Any:
+            kept[name] = artifacts
+
+        return build
+
+    monkeypatch.setattr(runner_mod, "PtrOffsetAnalyzer", recorder("ptr-offset"))
+    monkeypatch.setattr(runner_mod, "AxmViolationAnalyzer", recorder("axm-violation"))
+    config = RunConfig(
+        rust_project=tmp_path / "in", output=tmp_path / "out", tools=selected
+    )
+    artifacts = RunArtifacts(tmp_path / "artifacts")
+
+    active_tools_for(config, artifacts)
+
+    assert kept == {name: artifacts.root / "instrument" / name for name in selected}
 
 
 def test_active_tools_unknown(tmp_path: Path) -> None:

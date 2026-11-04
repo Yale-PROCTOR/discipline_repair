@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="discipline repair tools to run in sequence",
     )
     parser.add_argument(
-        "--analyzer-root",
+        "--ptr-offset-analyzer-root",
         type=Path,
         default=None,
         help="ptr_offset_analyzer checkout (default: the vendored copy)",
@@ -146,7 +146,7 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         max_attempts_per_target=args.max_attempts_per_target,
         replay=tuple(args.replay or ()),
         tools=tuple(args.tools),
-        analyzer_root=args.analyzer_root,
+        ptr_offset_analyzer_root=args.ptr_offset_analyzer_root,
         axm_analyzer_root=args.axm_analyzer_root,
         test_runner=args.test_runner,
         testinfra_root=args.testinfra_root,
