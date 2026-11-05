@@ -129,6 +129,68 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="retain each staged copy the analyzer builds, cargo output included",
     )
+    parser.add_argument(
+        "--agent-timeout-s",
+        type=float,
+        default=RunConfig.model_fields["agent_timeout_s"].default,
+        metavar="SECONDS",
+        help="timeout for one agent invocation",
+    )
+    parser.add_argument(
+        "--build-timeout-s",
+        type=float,
+        default=RunConfig.model_fields["build_timeout_s"].default,
+        metavar="SECONDS",
+        help="timeout for one cargo build",
+    )
+    parser.add_argument(
+        "--test-timeout-s",
+        type=float,
+        default=RunConfig.model_fields["test_timeout_s"].default,
+        metavar="SECONDS",
+        help="timeout for one test suite run",
+    )
+    parser.add_argument(
+        "--test-vector-timeout-s",
+        type=float,
+        default=RunConfig.model_fields["test_vector_timeout_s"].default,
+        metavar="SECONDS",
+        help="timeout for one test vector in a test suite run",
+    )
+    parser.add_argument(
+        "--ptr-offset-analyzer-timeout-s",
+        type=float,
+        default=RunConfig.model_fields["ptr_offset_analyzer_timeout_s"].default,
+        metavar="SECONDS",
+        help=(
+            "timeout for each command of a ptr-offset pass: the rewriting build, "
+            "then the run"
+        ),
+    )
+    parser.add_argument(
+        "--ptr-offset-vector-timeout-s",
+        type=float,
+        default=RunConfig.model_fields["ptr_offset_vector_timeout_s"].default,
+        metavar="SECONDS",
+        help="timeout for one test vector under ptr-offset instrumentation",
+    )
+    parser.add_argument(
+        "--axm-analyzer-timeout-s",
+        type=float,
+        default=RunConfig.model_fields["axm_analyzer_timeout_s"].default,
+        metavar="SECONDS",
+        help=(
+            "timeout for each command of an axm-violation pass: building the "
+            "analyzer, the rewriting build, then the run"
+        ),
+    )
+    parser.add_argument(
+        "--axm-vector-timeout-s",
+        type=float,
+        default=RunConfig.model_fields["axm_vector_timeout_s"].default,
+        metavar="SECONDS",
+        help="timeout for one test vector under axm-violation instrumentation",
+    )
     return parser
 
 
@@ -174,6 +236,14 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         testinfra_root=args.testinfra_root,
         debuginfo=args.debuginfo,
         keep_instrument_workspaces=args.keep_instrument_workspaces,
+        agent_timeout_s=args.agent_timeout_s,
+        build_timeout_s=args.build_timeout_s,
+        test_timeout_s=args.test_timeout_s,
+        test_vector_timeout_s=args.test_vector_timeout_s,
+        ptr_offset_analyzer_timeout_s=args.ptr_offset_analyzer_timeout_s,
+        ptr_offset_vector_timeout_s=args.ptr_offset_vector_timeout_s,
+        axm_analyzer_timeout_s=args.axm_analyzer_timeout_s,
+        axm_vector_timeout_s=args.axm_vector_timeout_s,
     )
 
 

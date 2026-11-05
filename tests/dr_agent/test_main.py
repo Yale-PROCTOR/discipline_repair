@@ -316,3 +316,74 @@ def test_the_cli_takes_test_vectors(tmp_path: Path) -> None:
     )
 
     assert build_cli_config(args).test_vectors == tmp_path / "v"
+
+
+class TestTimeouts:
+    """Every RunConfig timeout is a flag of the same name, set as the stage sets it."""
+
+    def test_every_timeout_has_a_flag(self) -> None:
+        from dr_agent.config import RunConfig
+        from dr_agent.main import build_parser
+
+        flags = {action.dest for action in build_parser()._actions}
+        fields = RunConfig.model_fields
+        timeouts = {name for name in fields if name.endswith("_timeout_s")}
+        assert timeouts <= flags
+
+    def test_unset_flags_leave_the_config_defaults(self, tmp_path: Path) -> None:
+        from dr_agent.config import RunConfig
+        from dr_agent.main import build_cli_config, build_parser
+
+        args = build_parser().parse_args(
+            ["--rust-project", str(tmp_path / "in"), "--run-dir", str(tmp_path / "run")]
+        )
+        config = build_cli_config(args)
+        for field in RunConfig.model_fields:
+            if field.endswith("_timeout_s"):
+                assert getattr(config, field) == RunConfig.model_fields[field].default
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "agent_timeout_s",
+            "build_timeout_s",
+            "test_timeout_s",
+            "test_vector_timeout_s",
+            "ptr_offset_analyzer_timeout_s",
+            "ptr_offset_vector_timeout_s",
+            "axm_analyzer_timeout_s",
+            "axm_vector_timeout_s",
+        ],
+    )
+    def test_the_cli_sets_it_as_the_stage_does(
+        self, tmp_path: Path, field: str
+    ) -> None:
+        from dr_agent.envelope import StageInput
+        from dr_agent.main import build_cli_config, build_parser
+        from dr_agent.stage import build_stage_config
+
+        args = build_parser().parse_args(
+            [
+                "--rust-project",
+                str(tmp_path / "in"),
+                "--run-dir",
+                str(tmp_path / "run"),
+                f"--{field.replace('_', '-')}",
+                "7.5",
+            ]
+        )
+        stage_input = StageInput.model_validate(
+            {
+                "schema_version": 1,
+                "run_id": "r",
+                "stage_id": "discipline_repair",
+                "stage_index": 2,
+                "inputs": {"rust_project": str(tmp_path / "in")},
+                "outputs": {"rust_project": str(tmp_path / "out")},
+                "config": {field: 7.5},
+                "framework": {},
+            }
+        )
+
+        assert getattr(build_cli_config(args), field) == 7.5
+        assert getattr(build_stage_config(stage_input), field) == 7.5
