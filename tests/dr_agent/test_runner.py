@@ -350,7 +350,7 @@ def sigterm_once(when: threading.Event | None = None) -> threading.Thread:
 def alive(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # gone, even mid-read
         return False
     return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
 
