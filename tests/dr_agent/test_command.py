@@ -82,3 +82,84 @@ def test_without_a_file_stdout_is_captured() -> None:
     result = run_command(python(code))
     assert result.stdout == "out\n"
     assert result.stderr == "err\n"
+
+
+def test_stdin_is_empty() -> None:
+    result = run_command(python("import sys; print(repr(sys.stdin.read()))"))
+    assert result.stdout == "''\n"
+
+
+def spawning(pid_file: Path, then: str) -> list[str]:
+    """A command that starts a long-lived grandchild, records its pid, then `then`."""
+    return python(
+        "import pathlib, subprocess, sys\n"
+        "grandchild = subprocess.Popen("
+        "[sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(grandchild.pid))\n"
+        f"{then}\n"
+    )
+
+
+def gone(pid: int, within_s: float = 5.0) -> bool:
+    """Whether `pid` ends (or is left a zombie) within `within_s`."""
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return True
+        if state in ("Z", "X"):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class TestTheProcessGroup:
+    """Nothing a command starts outlives `run_command`."""
+
+    def test_a_timeout_takes_the_grandchildren_too(self, tmp_path: Path) -> None:
+        pid_file = tmp_path / "grandchild.pid"
+        result = run_command(
+            spawning(pid_file, then="import time; time.sleep(60)"), timeout_s=1
+        )
+        assert result.timed_out
+        assert gone(int(pid_file.read_text()))
+
+    def test_a_leftover_neither_delays_the_result_nor_survives(
+        self, tmp_path: Path
+    ) -> None:
+        """The grandchild still holds stdout and stderr when the command exits."""
+        pid_file = tmp_path / "grandchild.pid"
+        started = time.monotonic()
+        result = run_command(spawning(pid_file, then="print('done')"), timeout_s=30)
+        assert time.monotonic() - started < 10
+        assert result.ok
+        assert not result.timed_out
+        assert result.stdout == "done\n"
+        assert gone(int(pid_file.read_text()))
+
+    def test_a_timed_out_command_gets_to_finish_its_output(self) -> None:
+        """SIGTERM comes first, with a grace before SIGKILL."""
+        code = (
+            "import signal, sys, time\n"
+            "def stop(*_):\n"
+            "    print('flushed on SIGTERM', flush=True)\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "print('ready', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        result = run_command(python(code), timeout_s=1)
+        assert result.timed_out
+        assert result.stdout == "ready\nflushed on SIGTERM\n"
+
+    def test_a_command_ignoring_sigterm_is_killed(self) -> None:
+        code = (
+            "import signal, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "time.sleep(60)\n"
+        )
+        started = time.monotonic()
+        result = run_command(python(code), timeout_s=1)
+        assert result.timed_out
+        assert time.monotonic() - started < 10

@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
+import signal
+import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -7,7 +13,8 @@ import pytest
 
 from dr_agent import runner as runner_mod
 from dr_agent.artifacts import RunArtifacts
-from dr_agent.config import RunConfig
+from dr_agent.command import run_command
+from dr_agent.config import RunConfig, layout
 from dr_agent.models import (
     AgentMetrics,
     AgentRun,
@@ -21,7 +28,7 @@ from dr_agent.models import (
     TestOutcome,
     TestResult,
 )
-from dr_agent.runner import _success, active_tools_for
+from dr_agent.runner import OUTPUT_NAME, Terminated, _success, active_tools_for
 from dr_agent.runner import test_runner_for as runner_for
 from dr_agent.testrunner import NullTestRunner, TestinfraRunner
 from dr_agent.tools.axm_violation.discipline import AxmViolationTool
@@ -281,3 +288,103 @@ def test_the_vectors_reach_testinfra(tmp_path: Path) -> None:
 
     assert isinstance(runner, TestinfraRunner)
     assert runner._test_vectors == (tmp_path / "v").resolve()
+
+
+def sigterm_once(when: threading.Event | None = None) -> threading.Thread:
+    """Send this process one SIGTERM, once `when` is set (at once without one)."""
+
+    def send() -> None:
+        if when is not None:
+            when.wait(10)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    sender = threading.Thread(target=send, daemon=True)
+    sender.start()
+    return sender
+
+
+def alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+
+
+class TestSigterm:
+    """SIGTERM unwinds a run instead of ending Python on the spot."""
+
+    def test_it_stops_the_command_running_and_all_it_started(
+        self, tmp_path: Path
+    ) -> None:
+        pid_file = tmp_path / "grandchild.pid"
+        code = (
+            "import pathlib, subprocess, sys, time\n"
+            "grandchild = subprocess.Popen("
+            "[sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(grandchild.pid))\n"
+            "time.sleep(60)\n"
+        )
+        started = threading.Event()
+
+        def watch() -> None:
+            while not pid_file.exists():
+                time.sleep(0.01)
+            started.set()
+
+        threading.Thread(target=watch, daemon=True).start()
+        sigterm_once(when=started)
+
+        with pytest.raises(Terminated), runner_mod._terminating_on_sigterm():
+            run_command([sys.executable, "-c", code], timeout_s=30)
+
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not alive(pid)
+
+    def test_the_previous_handler_comes_back(self) -> None:
+        before = signal.getsignal(signal.SIGTERM)
+        with runner_mod._terminating_on_sigterm():
+            assert signal.getsignal(signal.SIGTERM) is not before
+        assert signal.getsignal(signal.SIGTERM) is before
+
+    def test_a_second_one_does_not_interrupt_the_unwinding(self) -> None:
+        cleaned_up = False
+        with pytest.raises(Terminated), runner_mod._terminating_on_sigterm():
+            try:
+                sigterm_once().join()
+                time.sleep(5)
+            finally:
+                sigterm_once().join()
+                time.sleep(0.1)
+                cleaned_up = True
+        assert cleaned_up
+
+    def test_a_stopped_run_still_leaves_a_failure_envelope(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def stopped(*_: Any) -> RunResult:
+            sigterm_once().join()
+            time.sleep(5)
+            raise AssertionError("not stopped")
+
+        monkeypatch.setattr(runner_mod, "run", stopped)
+        config = RunConfig.under(
+            tmp_path / "run", rust_project=tmp_path / "in", agent="fake"
+        )
+
+        before = signal.getsignal(signal.SIGTERM)
+
+        output = runner_mod.execute(config, stage_id="discipline_repair")
+
+        assert output.status == "failure"
+        envelope = json.loads(
+            (layout(tmp_path / "run").artifacts / OUTPUT_NAME).read_text(
+                encoding="utf-8"
+            )
+        )
+        assert envelope["status"] == "failure"
+        assert "Terminated: received SIGTERM" in json.dumps(envelope)
+        assert signal.getsignal(signal.SIGTERM) is before

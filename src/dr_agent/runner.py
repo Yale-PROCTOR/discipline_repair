@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import logging
+import signal
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 from dr_agent import project as project_ops
@@ -43,12 +48,15 @@ def execute(config: RunConfig, *, stage_id: str) -> StageOutput:
     """
     artifacts = RunArtifacts(evidence_dir(config))
 
-    with redirect_streams(artifacts.log):
+    with redirect_streams(artifacts.log), _terminating_on_sigterm():
         setup_logging(level=logging.DEBUG)
         try:
             output = _success(config, run(config, artifacts), stage_id=stage_id)
         except Exception as error:
             logger.exception("the run failed")
+            output = failure(stage_id, f"{type(error).__name__}: {error}")
+        except Terminated as error:
+            logger.warning("the run was stopped: %s", error)
             output = failure(stage_id, f"{type(error).__name__}: {error}")
         finally:
             if config.workdir is not None:
@@ -56,6 +64,48 @@ def execute(config: RunConfig, *, stage_id: str) -> StageOutput:
 
         output.write(artifacts.path(OUTPUT_NAME))
         return output
+
+
+class Terminated(BaseException):
+    """The run was asked to stop, by SIGTERM.
+
+    A `BaseException`, as `KeyboardInterrupt` is, so that no `except Exception`
+    on the way out (a best-effort cleanup, a retry) can swallow it.
+    """
+
+
+@contextmanager
+def _terminating_on_sigterm() -> Iterator[None]:
+    """Turn SIGTERM into `Terminated` for as long as the run lasts.
+
+    By default SIGTERM ends Python at once, skipping every `finally`: the command
+    running at the time is left behind with its whole process group, the
+    workspace and the scratch directory stay, and no envelope is written. As an
+    exception, it unwinds the run like any failure: `run_command` kills the
+    group, the cleanups run, and the envelope says the run was stopped.
+
+    One SIGTERM is enough; more while unwinding are ignored, and SIGKILL is the
+    way to force it. Signals only reach the main thread, so elsewhere this
+    changes nothing.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    stopping = False
+
+    def stop(signum: int, _frame: FrameType | None) -> None:
+        nonlocal stopping
+        if stopping:
+            return
+        stopping = True
+        raise Terminated(f"received {signal.Signals(signum).name}")
+
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
