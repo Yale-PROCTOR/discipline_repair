@@ -28,10 +28,12 @@ class TestRunner(abc.ABC):
         """Execute the test suite against a built `project`."""
 
     def prepare(self, project: Path) -> TestResult | None:
-        """Leave the oracle's own files in `project` as its runs leave them.
+        """Run the suite once before any repair, so a suite that already fails
+        is warned about early.
 
-        Called once per tool before the setup checkpoint, so later runs change
-        nothing.  Returns the result of any run it made.
+        Called once per tool, before its first attempt.  The result is never a
+        verdict: the run goes on whatever it says.  `None` when the oracle has no
+        early run.
         """
         del project
         return None
@@ -293,9 +295,6 @@ class TestinfraRunner(TestRunner):
 
     @override
     def prepare(self, project: Path) -> TestResult | None:
-        # Every `testinfra run` rewrites `runner/Cargo.{toml,lock}` for the
-        # project's path (notes/issues/04).  One run here puts that in the setup
-        # checkpoint, so the runner can be protected afterwards.
         return self.run(project)
 
     @override

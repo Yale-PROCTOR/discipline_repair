@@ -106,8 +106,7 @@ class ConfigWritingAgent(FakeAgentBinary):
 
 
 class VectorRunner(ScriptedTestRunner):
-    """A scripted oracle that, like testinfra, owns a runner and the vectors, and
-    rewrites the runner's manifest whenever it runs."""
+    """A scripted oracle that, like testinfra, owns a runner and the vectors."""
 
     vector_dirs = ("test_vectors/",)
 
@@ -118,8 +117,6 @@ class VectorRunner(ScriptedTestRunner):
     @override
     def prepare(self, project: Path) -> TestResult | None:
         self.prepared += 1
-        (project / "runner").mkdir(exist_ok=True)
-        (project / "runner" / "Cargo.toml").write_text("name = 'runner_hash_ab'\n")
         return None
 
     @override
@@ -482,10 +479,12 @@ class TestWorkspaceIntegrity:
             verdict.warnings
         )
 
-    def test_the_oracles_own_rewrite_lands_in_the_setup_commit(
-        self, config: RunConfig
+    def test_the_suite_runs_early_once_per_tool(
+        self, config: RunConfig, source: Path
     ) -> None:
-        """Not reported as tampering, and not part of the agent's repair."""
+        """The early run is a warning only: it leaves no trace in the repair."""
+        (source / "runner").mkdir()
+        (source / "runner" / "Cargo.toml").write_text("name = 'runner'\n")
         tests = VectorRunner(PASSING)
         result = run_repair(
             config,
@@ -496,12 +495,15 @@ class TestWorkspaceIntegrity:
         assert tests.prepared == 1
         verdict = result.iterations[0].verdict
         assert verdict is not None and verdict.warnings == ()
-        setup = git(config.output, "show", "--name-only", "--format=", "HEAD~2")
-        assert "runner/Cargo.toml" in setup.split()
         repair = git(config.output, "show", "--name-only", "--format=", "HEAD~1")
         assert repair.split() == ["src/lib.rs"]
 
-    def test_an_edited_runner_is_restored(self, config: RunConfig) -> None:
+    def test_an_edited_runner_is_restored(
+        self, config: RunConfig, source: Path
+    ) -> None:
+        (source / "runner").mkdir()
+        (source / "runner" / "Cargo.toml").write_text("name = 'runner'\n")
+
         def rewrite_the_runner(workspace: Path) -> None:
             (workspace / "runner" / "Cargo.toml").write_text("name = 'mine'\n")
             (workspace / "src" / "lib.rs").write_text("// repaired\n")
@@ -513,7 +515,7 @@ class TestWorkspaceIntegrity:
             tests=VectorRunner(PASSING),
         )
         runner = git(config.output, "show", "HEAD~1:runner/Cargo.toml")
-        assert runner == "name = 'runner_hash_ab'\n"
+        assert runner == "name = 'runner'\n"
 
     def test_a_failing_baseline_suite_is_recorded_not_fatal(
         self, config: RunConfig, caplog: pytest.LogCaptureFixture

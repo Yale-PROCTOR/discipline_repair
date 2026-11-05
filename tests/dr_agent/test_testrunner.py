@@ -607,7 +607,6 @@ class TestTestinfraOracle:
     def test_prepare_runs_the_suite_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A run rewrites the runner's manifest; preparing absorbs that rewrite."""
         runs: list[Path] = []
         passed = TestResult(outcome=TestOutcome.PASSED)
 
