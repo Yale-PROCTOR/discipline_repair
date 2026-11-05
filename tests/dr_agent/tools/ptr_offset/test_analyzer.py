@@ -426,6 +426,30 @@ class TestCli:
         assert exit_code == 0
         assert 45.0 in captured_timeouts
 
+    def test_cli_vector_timeout_s_reaches_testinfra(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        commands: list[tuple[str, ...]] = []
+
+        def capture(argv: Sequence[str], **kwargs: Any) -> CommandResult:
+            commands.append(tuple(argv))
+            env = kwargs.get("env") or {}
+            target_dir_str = env.get("CARGO_TARGET_DIR")
+            if target_dir_str:
+                debug_dir = Path(target_dir_str) / "debug"
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                (debug_dir / "demo").touch()
+            return CommandResult(argv=tuple(argv), exit_code=0)
+
+        monkeypatch.setattr(analyzer_mod, "run_command", capture)
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--vector-timeout-s", "75.0"]
+        )
+        assert exit_code == 0
+        (testinfra,) = [argv for argv in commands if "testinfra" in argv]
+        at = testinfra.index("--vector-timeout")
+        assert testinfra[at + 1] == "75.0"
+
     def test_cli_artifacts_dir_stores_outputs(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:

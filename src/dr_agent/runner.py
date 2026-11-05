@@ -141,7 +141,8 @@ def active_tools_for(
                     config.ptr_offset_analyzer_root,
                     testinfra_root=config.testinfra_root,
                     test_vectors=config.test_vectors,
-                    timeout_s=config.instrument_timeout_s,
+                    timeout_s=config.ptr_offset_analyzer_timeout_s,
+                    vector_timeout_s=config.ptr_offset_vector_timeout_s,
                     artifacts=art_dir,
                     debuginfo=config.debuginfo,
                 )
@@ -155,7 +156,8 @@ def active_tools_for(
                     config.axm_analyzer_root,
                     testinfra_root=config.testinfra_root,
                     test_vectors=config.test_vectors,
-                    timeout_s=config.instrument_timeout_s,
+                    timeout_s=config.axm_analyzer_timeout_s,
+                    vector_timeout_s=config.axm_vector_timeout_s,
                     artifacts=art_dir,
                     debuginfo=config.debuginfo,
                 )
@@ -171,6 +173,7 @@ def test_runner_for(config: RunConfig) -> TestRunner:
             root=config.testinfra_root,
             test_vectors=config.test_vectors,
             timeout_s=config.test_timeout_s,
+            vector_timeout_s=config.test_vector_timeout_s,
         )
     return NullTestRunner()
 

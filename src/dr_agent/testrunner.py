@@ -282,11 +282,13 @@ class TestinfraRunner(TestRunner):
         root: Path | None = None,
         test_vectors: Path | None = None,
         timeout_s: float = 600.0,
+        vector_timeout_s: float = 30.0,
         coverage: bool = False,
     ) -> None:
         self._root = (root or default_testinfra_root()).resolve()
         self._test_vectors = test_vectors.resolve() if test_vectors else None
         self._timeout_s = timeout_s
+        self._vector_timeout_s = vector_timeout_s
         self._coverage = coverage
 
     @property
@@ -332,6 +334,8 @@ class TestinfraRunner(TestRunner):
             "--project-dir",
             str(project.resolve()),
             "--json",
+            "--vector-timeout",
+            str(self._vector_timeout_s),
         ]
         if self._test_vectors is not None:
             cmd.extend(["--test-vectors", str(self._test_vectors)])

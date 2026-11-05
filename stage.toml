@@ -32,5 +32,9 @@ test_vectors = { type = "string", doc = "external test vectors for testinfra, in
 agent_timeout_s = { type = "number", default = 900.0, doc = "one agent invocation" }
 build_timeout_s = { type = "number", default = 600.0, doc = "one cargo build" }
 test_timeout_s = { type = "number", default = 600.0, doc = "one test suite run" }
-instrument_timeout_s = { type = "number", default = 900.0, doc = "one instrumentation pass: the rewriting build, then the run" }
+test_vector_timeout_s = { type = "number", default = 30.0, doc = "one test vector in a test suite run" }
+ptr_offset_analyzer_timeout_s = { type = "number", default = 900.0, doc = "each command of a ptr-offset pass: the rewriting build, then the run" }
+ptr_offset_vector_timeout_s = { type = "number", default = 120.0, doc = "one test vector under ptr-offset instrumentation" }
+axm_analyzer_timeout_s = { type = "number", default = 900.0, doc = "each command of an axm-violation pass: building the analyzer, the rewriting build, then the run" }
+axm_vector_timeout_s = { type = "number", default = 120.0, doc = "one test vector under axm-violation instrumentation" }
 replay = { type = "array", default = [], doc = "testing: replay recorded instrumentation reports instead of running the analyzer" }

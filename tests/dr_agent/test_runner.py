@@ -124,6 +124,50 @@ def test_the_debug_info_setting_reaches_analyzers_and_check_scripts(
         assert tool.debuginfo is debuginfo
 
 
+def test_each_tool_and_the_oracle_get_their_own_timeouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, tuple[float, float]] = {}
+
+    def recorder(name: str) -> Any:
+        def build(*_args: Any, timeout_s: float, vector_timeout_s: float, **_: Any):
+            seen[name] = (timeout_s, vector_timeout_s)
+
+        return build
+
+    monkeypatch.setattr(runner_mod, "PtrOffsetAnalyzer", recorder("ptr-offset"))
+    monkeypatch.setattr(runner_mod, "AxmViolationAnalyzer", recorder("axm-violation"))
+    config = RunConfig(
+        rust_project=tmp_path / "in",
+        output=tmp_path / "out",
+        tools=("ptr-offset", "axm-violation"),
+        test_timeout_s=11.0,
+        test_vector_timeout_s=12.0,
+        ptr_offset_analyzer_timeout_s=21.0,
+        ptr_offset_vector_timeout_s=22.0,
+        axm_analyzer_timeout_s=31.0,
+        axm_vector_timeout_s=32.0,
+    )
+
+    active_tools_for(config, RunArtifacts(tmp_path / "artifacts"))
+    oracle = runner_for(config)
+
+    assert seen == {"ptr-offset": (21.0, 22.0), "axm-violation": (31.0, 32.0)}
+    assert isinstance(oracle, TestinfraRunner)
+    assert (oracle._timeout_s, oracle._vector_timeout_s) == (11.0, 12.0)
+
+
+def test_the_old_shared_instrument_timeout_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="instrument_timeout_s"):
+        RunConfig.model_validate(
+            {
+                "rust_project": tmp_path / "in",
+                "output": tmp_path / "out",
+                "instrument_timeout_s": 900.0,
+            }
+        )
+
+
 def test_active_tools_unknown(tmp_path: Path) -> None:
     config = RunConfig(
         rust_project=tmp_path / "in",

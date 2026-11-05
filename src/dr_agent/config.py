@@ -82,10 +82,22 @@ class RunConfig(BaseModel):
 
     agent_timeout_s: float = Field(default=900.0, gt=0)
     build_timeout_s: float = Field(default=600.0, gt=0)
-    test_timeout_s: float = Field(default=600.0, gt=0)
 
-    instrument_timeout_s: float = Field(default=900.0, gt=0)
-    """Covers a full instrumentation pass: a rewriting build, then the run."""
+    test_timeout_s: float = Field(default=600.0, gt=0)
+    """One run of the test oracle: the whole suite."""
+    test_vector_timeout_s: float = Field(default=30.0, gt=0)
+    """One test vector in a run of the test oracle."""
+
+    ptr_offset_analyzer_timeout_s: float = Field(default=900.0, gt=0)
+    """Each command of a ptr-offset pass: the rewriting build, then the run."""
+    ptr_offset_vector_timeout_s: float = Field(default=120.0, gt=0)
+    """One test vector under ptr-offset instrumentation."""
+
+    axm_analyzer_timeout_s: float = Field(default=900.0, gt=0)
+    """Each command of an axm-violation pass: building the analyzer itself, the
+    rewriting build, then the run."""
+    axm_vector_timeout_s: float = Field(default=120.0, gt=0)
+    """One test vector under axm-violation instrumentation."""
 
     replay: tuple[Path, ...] = ()
     """Recorded reports, replayed in place of the instrumentation tool."""

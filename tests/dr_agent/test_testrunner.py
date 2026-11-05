@@ -110,7 +110,7 @@ def test_testinfra_runner_success(
 
     monkeypatch.setattr("dr_agent.testrunner.run_command", fake_run_command)
 
-    runner = TestinfraRunner(root=root, timeout_s=120.0)
+    runner = TestinfraRunner(root=root, timeout_s=120.0, vector_timeout_s=45.0)
     res = runner.run(project)
 
     assert res.outcome == TestOutcome.PASSED
@@ -134,6 +134,8 @@ def test_testinfra_runner_success(
         "--project-dir",
         str(project.resolve()),
         "--json",
+        "--vector-timeout",
+        "45.0",
     ]
 
 
@@ -304,6 +306,8 @@ def test_testinfra_runner_with_vectors_and_coverage(
         "--project-dir",
         str(project.resolve()),
         "--json",
+        "--vector-timeout",
+        "30.0",
         "--test-vectors",
         str(vectors.resolve()),
         "--coverage",

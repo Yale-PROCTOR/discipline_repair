@@ -186,6 +186,7 @@ class PtrOffsetAnalyzer(Instrumentation):
         test_vectors: Path | None = None,
         toolchain: str | None = None,
         timeout_s: float = 900.0,
+        vector_timeout_s: float = 120.0,
         artifacts: Path | None = None,
         debuginfo: bool = True,
     ) -> None:
@@ -194,6 +195,7 @@ class PtrOffsetAnalyzer(Instrumentation):
         self._test_vectors = test_vectors.resolve() if test_vectors else None
         self._toolchain = toolchain
         self._timeout_s = timeout_s
+        self._vector_timeout_s = vector_timeout_s
         self._artifacts = artifacts
         self._debuginfo = debuginfo
         self._built: str | None = None
@@ -279,6 +281,8 @@ class PtrOffsetAnalyzer(Instrumentation):
             "run",
             "--project-dir",
             str(project.resolve()),
+            "--vector-timeout",
+            str(self._vector_timeout_s),
         ]
         if self._test_vectors is not None:
             cmd.extend(["--test-vectors", str(self._test_vectors.resolve())])
@@ -511,7 +515,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout-s",
         type=float,
         default=900.0,
-        help="timeout in seconds for analyzer run",
+        help="timeout in seconds for each command of the analyzer run",
+    )
+    parser.add_argument(
+        "--vector-timeout-s",
+        type=float,
+        default=120.0,
+        help="timeout in seconds for one test vector under instrumentation",
     )
     parser.add_argument(
         "--artifacts-dir",
@@ -541,6 +551,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         test_vectors=args.test_vectors,
         toolchain=args.toolchain,
         timeout_s=args.timeout_s,
+        vector_timeout_s=args.vector_timeout_s,
         artifacts=args.artifacts_dir,
         debuginfo=args.debuginfo,
     )
