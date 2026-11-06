@@ -549,6 +549,37 @@ class TestCli:
         at = testinfra.index("--vector-timeout")
         assert testinfra[at + 1] == "75.0"
 
+    def test_cli_timeout_s_bounds_testinfra_from_outside(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """testinfra has no option for the whole run."""
+        commands: list[tuple[str, ...]] = []
+        timeouts: list[float | None] = []
+
+        def capture(argv: Sequence[str], **kwargs: Any) -> CommandResult:
+            commands.append(tuple(argv))
+            timeouts.append(kwargs.get("timeout_s"))
+            env = kwargs.get("env") or {}
+            target_dir_str = env.get("CARGO_TARGET_DIR")
+            if target_dir_str:
+                debug_dir = Path(target_dir_str) / "debug"
+                debug_dir.mkdir(parents=True, exist_ok=True)
+                (debug_dir / "demo").touch()
+            return CommandResult(argv=tuple(argv), exit_code=0)
+
+        monkeypatch.setattr(analyzer_mod, "run_command", capture)
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--timeout-s", "2400.0"]
+        )
+        assert exit_code == 0
+        ((testinfra, timeout),) = [
+            (argv, t)
+            for argv, t in zip(commands, timeouts, strict=True)
+            if "testinfra" in argv
+        ]
+        assert "--timeout" not in testinfra
+        assert timeout == 2400.0
+
     def test_cli_artifacts_dir_stores_outputs(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
