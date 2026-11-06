@@ -424,7 +424,7 @@ class AxmViolationAnalyzer(Instrumentation):
                 ["cargo", "build", "--release", "--manifest-path", str(manifest)],
                 cwd=self._root,
                 timeout_s=self._timeout_s,
-                env=self._env(toolchain=toolchain),
+                env=self._build_env(toolchain=toolchain),
             )
             if not result.ok:
                 raise InstrumentationError(
@@ -432,6 +432,18 @@ class AxmViolationAnalyzer(Instrumentation):
                     f"(exit {result.exit_code}): {result.output}"
                 )
         self._built = toolchain
+
+    @staticmethod
+    def _build_env(*, toolchain: str) -> dict[str, str]:
+        """Environment for building the analyzer itself: the toolchain, and none of
+        the flags meant for the project under analysis (or set by the caller)."""
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")
+        }
+        env["RUSTUP_TOOLCHAIN"] = toolchain
+        return env
 
     def _env(
         self,

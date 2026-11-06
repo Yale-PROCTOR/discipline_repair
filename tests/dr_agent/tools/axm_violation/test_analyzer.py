@@ -620,6 +620,28 @@ class TestCli:
         assert exit_code == 0
         assert tool.calls[0][1] == root
 
+    def test_tool_build_gets_no_rustflags(
+        self, project: Path, tool: FakeTool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("RUSTFLAGS", "-C instrument-coverage")
+        monkeypatch.setenv("CARGO_ENCODED_RUSTFLAGS", "-Cinstrument-coverage")
+        exit_code = analyzer_mod.main(
+            ["--rust-project", str(project), "--toolchain", "nightly-2024-05-01"]
+        )
+        assert exit_code == 0
+        builds = [
+            env
+            for argv, _, env in tool.calls
+            if "--manifest-path" in argv
+            and Path(argv[argv.index("--manifest-path") + 1]).parent.name
+            in ("instrumenter", "runtime")
+        ]
+        assert len(builds) == 2
+        for env in builds:
+            assert "RUSTFLAGS" not in env
+            assert "CARGO_ENCODED_RUSTFLAGS" not in env
+            assert env["RUSTUP_TOOLCHAIN"] == "nightly-2024-05-01"
+
     def test_cli_toolchain_override(self, project: Path, tool: FakeTool) -> None:
         exit_code = analyzer_mod.main(
             ["--rust-project", str(project), "--toolchain", "nightly-2024-05-01"]
