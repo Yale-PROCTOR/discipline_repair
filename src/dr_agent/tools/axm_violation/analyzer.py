@@ -383,12 +383,8 @@ class AxmViolationAnalyzer(Instrumentation):
         )
         env["RUSTFLAGS"] = (
             f"-L {runtime / 'deps'} "
-            f"--extern runtime_logger={runtime / 'libruntime.rlib'} "
-            f"-C instrument-coverage"
+            f"--extern runtime_logger={runtime / 'libruntime.rlib'}"
         )
-        profdata_dir = project.resolve() / "target" / "profdata"
-        profdata_dir.mkdir(parents=True, exist_ok=True)
-        env["LLVM_PROFILE_FILE"] = str(profdata_dir / "%m_%p.profraw")
         if self._debuginfo:
             # testinfra builds `--release`, which has no debug info: the runtime's
             # backtraces then carry neither locations nor the right symbols, and
@@ -459,8 +455,7 @@ class AxmViolationAnalyzer(Instrumentation):
         env["RUSTUP_TOOLCHAIN"] = toolchain
         env["RUSTFLAGS"] = (
             f"-L {runtime / 'deps'} "
-            f"--extern runtime_logger={runtime / 'libruntime.rlib'} "
-            f"-C instrument-coverage"
+            f"--extern runtime_logger={runtime / 'libruntime.rlib'}"
         )
         if wrapper:
             env["RUSTC_WORKSPACE_WRAPPER"] = str(
@@ -468,9 +463,6 @@ class AxmViolationAnalyzer(Instrumentation):
             )
             if target_dir is not None:
                 env["CARGO_TARGET_DIR"] = str(target_dir)
-                profdata_dir = target_dir / "profdata"
-                profdata_dir.mkdir(parents=True, exist_ok=True)
-                env["LLVM_PROFILE_FILE"] = str(profdata_dir / "%m_%p.profraw")
         if log is not None:
             env["ANALYZER_LOG_FILE"] = str(log)
         return env

@@ -268,10 +268,20 @@ class TestAnalyzer:
         assert "PATH" in env
         assert env["RUSTUP_TOOLCHAIN"] == "nightly-2025-06-23"
         assert "libruntime.rlib" in env["RUSTFLAGS"]
-        assert "-C instrument-coverage" in env["RUSTFLAGS"]
         assert "RUSTC_WORKSPACE_WRAPPER" in env
         assert "CARGO_TARGET_DIR" in env
-        assert "LLVM_PROFILE_FILE" in env
+
+    def test_analyzed_builds_carry_no_coverage(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        """Nothing reads coverage of an analyzed run: no counters, no profiles."""
+        PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
+        envs = [env for _, _, env in tool.calls if "RUSTC_WORKSPACE_WRAPPER" in env]
+        assert envs
+        for env in envs:
+            assert "instrument-coverage" not in env["RUSTFLAGS"]
+            assert "LLVM_PROFILE_FILE" not in env
+        assert not (project / "target" / "profdata").exists()
 
     def test_the_test_run_builds_with_debug_info(
         self, project: Path, tool: FakeTool, monkeypatch: pytest.MonkeyPatch
