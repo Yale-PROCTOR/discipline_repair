@@ -8,7 +8,9 @@ import pytest
 from dr_agent.instrument import (
     InstrumentationError,
     ReplayInstrumentation,
+    keep_log,
     load_report,
+    open_log,
     parse_report,
 )
 from dr_agent.models import InstrumentationReport
@@ -74,3 +76,34 @@ class TestReplay:
         path.write_text(json.dumps([ENTRY]))
         replay = ReplayInstrumentation.from_files([path])
         assert len(replay.report(tmp_path).occurrences) == 1
+
+
+class TestKeptLogs:
+    """Analyzer logs repeat whole lines and can reach gigabytes: kept compressed."""
+
+    LINES = "".join(f'{{"file": "src/main.rs", "line": {n % 3}}}\n' for n in range(500))
+
+    def test_keeping_is_lossless(self, tmp_path: Path) -> None:
+        log = tmp_path / "work" / "LOG.jsonl"
+        log.parent.mkdir()
+        log.write_text(self.LINES)
+        (tmp_path / "kept").mkdir()
+        kept = keep_log(log, tmp_path / "kept")
+        assert kept == tmp_path / "kept" / "LOG.jsonl.xz"
+        with open_log(kept) as lines:
+            assert lines.read() == self.LINES
+
+    def test_the_log_is_moved_not_copied(self, tmp_path: Path) -> None:
+        log = tmp_path / "LOG.jsonl"
+        log.write_text(self.LINES)
+        (tmp_path / "kept").mkdir()
+        kept = keep_log(log, tmp_path / "kept")
+        assert not log.exists()
+        assert kept.stat().st_size < len(self.LINES)
+        assert [p.name for p in kept.parent.iterdir()] == [kept.name]
+
+    def test_a_log_as_written_reads_the_same(self, tmp_path: Path) -> None:
+        log = tmp_path / "LOG.jsonl"
+        log.write_text(self.LINES)
+        with open_log(log) as lines:
+            assert next(lines) == '{"file": "src/main.rs", "line": 0}\n'

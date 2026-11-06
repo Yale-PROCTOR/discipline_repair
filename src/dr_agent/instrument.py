@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import json
 import logging
+import lzma
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, override
+from typing import Any, TextIO, override
 
 from dr_agent.models import InstrumentationReport
 from dr_agent.tools.base import Instrumentation, Occurrence
 
 logger = logging.getLogger(__name__)
+
+KEPT_LOG_SUFFIX = ".xz"
+# Preset 1 is enough: the logs repeat whole lines (backtraces included), which lzma's
+# window finds at any preset; 200 MB of a PQCgenKAT log shrank 5000x in 1.7 s.
+_KEPT_LOG_PRESET = 1
 
 
 class InstrumentationError(RuntimeError):
@@ -48,6 +55,33 @@ def parse_report(payload: Any) -> InstrumentationReport:
         occurrences=tuple(Occurrence.model_validate(entry) for entry in entries),
         raw=raw,
     )
+
+
+def keep_log(log: Path, into: Path) -> Path:
+    """Store a finished analyzer log in `into`, lzma-compressed, and remove `log`.
+
+    Lossless.  The runtimes log a line per dynamic hit, with its backtrace, and the
+    lines repeat: 2.97 GB of a PQCgenKAT log are 977,183 lines but 12 distinct
+    ones.  Compressed under a temporary name, so that an interrupted run never
+    leaves a truncated file that looks complete.
+    """
+    kept = into / (log.name + KEPT_LOG_SUFFIX)
+    partial = kept.with_name(kept.name + ".partial")
+    with (
+        log.open("rb") as source,
+        lzma.open(partial, "wb", preset=_KEPT_LOG_PRESET) as target,
+    ):
+        shutil.copyfileobj(source, target, 1 << 20)
+    partial.replace(kept)
+    log.unlink()
+    return kept
+
+
+def open_log(path: Path) -> TextIO:
+    """Open an analyzer log to read line by line, kept (`.xz`) or as written."""
+    if path.suffix == KEPT_LOG_SUFFIX:
+        return lzma.open(path, "rt", encoding="utf-8", errors="replace")
+    return path.open(encoding="utf-8", errors="replace")
 
 
 def load_report(path: Path) -> InstrumentationReport:

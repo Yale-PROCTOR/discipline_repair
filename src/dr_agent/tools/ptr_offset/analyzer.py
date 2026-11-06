@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -16,7 +15,12 @@ from typing import Any, NamedTuple, override
 
 from dr_agent.artifacts import setup_logging
 from dr_agent.command import CommandResult, run_command
-from dr_agent.instrument import InstrumentationError
+from dr_agent.instrument import (
+    KEPT_LOG_SUFFIX,
+    InstrumentationError,
+    keep_log,
+    open_log,
+)
 from dr_agent.models import InstrumentationReport
 from dr_agent.targets import build_targets
 from dr_agent.testrunner import default_testinfra_root
@@ -220,7 +224,7 @@ class PtrOffsetAnalyzer(Instrumentation):
 
         # The runtime writes its log in the project's target/, as it does its build:
         # on disk, in the workspace (the log can reach gigabytes, and /tmp may be RAM),
-        # and not in the evidence until the run is over (`_keep` moves it there).
+        # and not in the evidence until the run is over (`_keep` compresses it there).
         log = project_abs / "target" / WORK_DIRNAME / LOG_NAME
         log.parent.mkdir(parents=True, exist_ok=True)
         log.unlink(missing_ok=True)  # the runtime appends
@@ -259,7 +263,7 @@ class PtrOffsetAnalyzer(Instrumentation):
                 logger.info("no negative offsets logged for %s", project)
                 return InstrumentationReport()
 
-            with log.open(encoding="utf-8", errors="replace") as lines:
+            with open_log(log) as lines:
                 report = build_report(parse_log(lines), root=project_abs)
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
@@ -336,20 +340,21 @@ class PtrOffsetAnalyzer(Instrumentation):
         return env
 
     def _keep(self, exercise: CommandResult, *, log: Path) -> Path:
-        """Record the call's output, and move its log into the artifacts.
+        """Record the call's output, and move its log into the artifacts, compressed.
 
-        Returns where the log now is: in the artifacts, or where it was written when
-        there are none.  A move within a filesystem is a rename, whatever the size.
+        Returns where the log now is: in the artifacts (`keep_log`), or where it was
+        written when there are none.
         """
         if self._artifacts is None:
             return log
         into = self._artifacts / f"{self._calls:03d}"
         into.mkdir(parents=True, exist_ok=True)
         (into / "run.out").write_text(exercise.output, encoding="utf-8")
-        kept = into / LOG_NAME
+        kept = into / (LOG_NAME + KEPT_LOG_SUFFIX)
         kept.unlink(missing_ok=True)
+        (into / LOG_NAME).unlink(missing_ok=True)  # kept uncompressed before
         if log.exists():
-            shutil.move(log, kept)
+            keep_log(log, into)
         return kept
 
     def _build_tool(self, *, toolchain: str) -> None:

@@ -7,6 +7,7 @@ reproduces what the real one does to the tree it is pointed at.
 from __future__ import annotations
 
 import json
+import lzma
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -500,13 +501,15 @@ class TestAxmViolationAnalyzer:
         with pytest.raises(InstrumentationError, match="could not build"):
             AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
 
-    def test_the_raw_log_is_moved_into_the_artifacts(
+    def test_the_raw_log_is_kept_compressed_in_the_artifacts(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
-        """Written in the workspace, then moved: one copy, and none in /tmp."""
+        """Written in the workspace, then compressed into the evidence; none in /tmp."""
         kept = tmp_path / "instrument"
         AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
-        assert (kept / "001" / LOG_NAME).read_text().count("\n") == 1
+        with lzma.open(kept / "001" / f"{LOG_NAME}.xz", "rt") as log:
+            assert log.read().count("\n") == 1
+        assert not (kept / "001" / LOG_NAME).exists()
         assert not (project / "target" / WORK_DIRNAME / LOG_NAME).exists()
 
     def test_the_log_is_written_in_the_projects_target(
@@ -540,6 +543,8 @@ class TestAxmViolationAnalyzer:
         kept = tmp_path / "instrument"
         (kept / "001").mkdir(parents=True)
         (kept / "001" / LOG_NAME).write_text(json.dumps(record(26, 26)) + "\n")
+        with lzma.open(kept / "001" / f"{LOG_NAME}.xz", "wt") as log:
+            log.write(json.dumps(record(26, 26)) + "\n")
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
         assert (
             AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept)
@@ -547,6 +552,7 @@ class TestAxmViolationAnalyzer:
             .is_clean
         )
         assert not (kept / "001" / LOG_NAME).exists()
+        assert not (kept / "001" / f"{LOG_NAME}.xz").exists()
 
     def test_a_failed_run_still_leaves_its_output(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
