@@ -9,9 +9,8 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, override
 
@@ -26,6 +25,7 @@ from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
 logger = logging.getLogger(__name__)
 
+WORK_DIRNAME = "dr-instrument"  # under the project's target/
 LOG_NAME = "PTR_ANALYSIS.jsonl"
 DEFAULT_TOOLCHAIN = "nightly-2025-06-23"
 
@@ -61,10 +61,15 @@ def default_root() -> Path:
     return Path(__file__).resolve().parents[3] / "resources" / "ptr_offset_analyzer"
 
 
-def parse_log(text: str) -> list[dict[str, Any]]:
-    """Decode the tool's JSON-lines log, skipping anything unreadable."""
-    records: list[dict[str, Any]] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+def parse_log(lines: str | Iterable[str]) -> Iterator[dict[str, Any]]:
+    """Decode the tool's JSON-lines log lazily, skipping anything unreadable.
+
+    The runtime logs a line per dynamic hit, with its backtrace, so a log can reach
+    gigabytes: given an open file, records are decoded one at a time.
+    """
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
@@ -75,8 +80,7 @@ def parse_log(text: str) -> list[dict[str, Any]]:
         if not isinstance(record, dict):
             logger.warning("skipping non-object log line %d", number)
             continue
-        records.append(record)
-    return records
+        yield record
 
 
 def enclosing_function(
@@ -104,7 +108,7 @@ class _Record(NamedTuple):
     line: int
     column: int
     value: int
-    function: str | None
+    backtrace: str
 
 
 def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
@@ -122,21 +126,21 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
         line=reported,
         column=column,
         value=value,
-        function=enclosing_function(
-            str(raw.get("bt", "")), file=file, line=reported, column=column
-        ),
+        backtrace=str(raw.get("bt", "")),
     )
 
 
 def build_report(
-    records: Sequence[Mapping[str, Any]],
+    records: Iterable[Mapping[str, Any]],
     *,
     root: Path | None = None,
 ) -> InstrumentationReport:
     """Aggregate raw log records into one occurrence per site.
 
     The tool logs a line per dynamic hit, in no particular order, so hits are
-    counted and sites are sorted positionally.
+    counted and sites are sorted positionally.  Only a site's first record is kept,
+    and its function recovered from that record's backtrace alone: memory and time
+    then follow the number of sites, not of hits.
     """
     first: dict[tuple[str, int, int], _Record] = {}
     hits: Counter[tuple[str, int, int]] = Counter()
@@ -152,13 +156,16 @@ def build_report(
     occurrences: list[PtrOffsetOccurrence] = []
     for site in sorted(first):
         record = first[site]
-        group = (record.file, record.function, record.column)
+        function = enclosing_function(
+            record.backtrace, file=record.file, line=record.line, column=record.column
+        )
+        group = (record.file, function, record.column)
         occurrences.append(
             PtrOffsetOccurrence(
                 file=Path(record.file),
                 span=Span(line=record.line, column=record.column),
                 value=record.value,
-                function=record.function,
+                function=function,
                 ordinal=ordinals[group],
                 extra={"hits": hits[site]},
             )
@@ -211,9 +218,13 @@ class PtrOffsetAnalyzer(Instrumentation):
         self._calls += 1
         target_dir = project_abs / "target" / "instrumented"
 
-        with tempfile.TemporaryDirectory(prefix="dr-instrument-") as temp_dir:
-            log = Path(temp_dir) / LOG_NAME
-
+        # The runtime writes its log in the project's target/, as it does its build:
+        # on disk, in the workspace (the log can reach gigabytes, and /tmp may be RAM),
+        # and not in the evidence until the run is over (`_keep` moves it there).
+        log = project_abs / "target" / WORK_DIRNAME / LOG_NAME
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.unlink(missing_ok=True)  # the runtime appends
+        try:
             # Phase A: Compile and instrument the crate
             compile_res = self._compile(
                 project_abs, toolchain=toolchain, target_dir=target_dir
@@ -236,7 +247,7 @@ class PtrOffsetAnalyzer(Instrumentation):
                 toolchain=toolchain,
                 log=log,
             )
-            self._keep(exercise, log=log)
+            log = self._keep(exercise, log=log)
 
             if not exercise.ok:
                 raise InstrumentationError(
@@ -248,9 +259,13 @@ class PtrOffsetAnalyzer(Instrumentation):
                 logger.info("no negative offsets logged for %s", project)
                 return InstrumentationReport()
 
-            report = build_report(parse_log(log.read_text()), root=project_abs)
+            with log.open(encoding="utf-8", errors="replace") as lines:
+                report = build_report(parse_log(lines), root=project_abs)
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
+        finally:
+            if self._artifacts is None:
+                log.unlink(missing_ok=True)
 
     def _compile(
         self, project: Path, *, toolchain: str, target_dir: Path
@@ -320,15 +335,22 @@ class PtrOffsetAnalyzer(Instrumentation):
             env["CARGO_PROFILE_RELEASE_DEBUG"] = "true"
         return env
 
-    def _keep(self, exercise: CommandResult, *, log: Path) -> None:
-        """Copy out execution outputs and raw log records to artifacts directory."""
+    def _keep(self, exercise: CommandResult, *, log: Path) -> Path:
+        """Record the call's output, and move its log into the artifacts.
+
+        Returns where the log now is: in the artifacts, or where it was written when
+        there are none.  A move within a filesystem is a rename, whatever the size.
+        """
         if self._artifacts is None:
-            return
+            return log
         into = self._artifacts / f"{self._calls:03d}"
         into.mkdir(parents=True, exist_ok=True)
         (into / "run.out").write_text(exercise.output, encoding="utf-8")
+        kept = into / LOG_NAME
+        kept.unlink(missing_ok=True)
         if log.exists():
-            shutil.copyfile(log, into / LOG_NAME)
+            shutil.move(log, kept)
+        return kept
 
     def _build_tool(self, *, toolchain: str) -> None:
         """Build the instrumenter and the runtime shim; cargo no-ops when fresh."""

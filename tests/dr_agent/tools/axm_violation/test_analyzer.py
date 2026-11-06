@@ -7,7 +7,7 @@ reproduces what the real one does to the tree it is pointed at.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ from dr_agent.command import CommandResult
 from dr_agent.instrument import InstrumentationError
 from dr_agent.tools.axm_violation.analyzer import (
     LOG_NAME,
+    WORK_DIRNAME,
     AxmViolationAnalyzer,
     build_report,
     enclosing_function,
@@ -112,18 +113,27 @@ def nested_record(
 class TestParseLog:
     def test_reads_one_record_per_line(self) -> None:
         text = "\n".join(json.dumps(record(26, 26)) for _ in range(3))
-        assert len(parse_log(text)) == 3
+        assert len(list(parse_log(text))) == 3
 
     def test_blank_lines_are_ignored(self) -> None:
-        assert len(parse_log(f"\n{json.dumps(record(26, 26))}\n\n")) == 1
+        assert len(list(parse_log(f"\n{json.dumps(record(26, 26))}\n\n"))) == 1
 
     def test_an_unreadable_line_does_not_lose_the_rest(self) -> None:
         """The log is appended to as the program runs and can be cut short."""
         text = f'{json.dumps(record(26, 26))}\n{{"file": "src/ma\n'
-        assert len(parse_log(text)) == 1
+        assert len(list(parse_log(text))) == 1
 
     def test_a_non_object_line_is_skipped(self) -> None:
-        assert parse_log("[1, 2, 3]") == []
+        assert list(parse_log("[1, 2, 3]")) == []
+
+    def test_the_log_is_read_one_line_at_a_time(self) -> None:
+        """A log can reach gigabytes: it is never read whole."""
+
+        def lines() -> Iterator[str]:
+            yield json.dumps(record(26, 26))
+            raise AssertionError("read past the first record")
+
+        assert next(parse_log(lines()))["line"] == 26
 
 
 class TestEnclosingFunction:
@@ -164,6 +174,16 @@ class TestBuildReport:
         report = build_report([record(26, 26)] * 32)
         assert len(report.occurrences) == 1
         assert report.occurrences[0].extra["hits"] == 32
+
+    def test_records_can_be_streamed(self) -> None:
+        """The report is built in one pass, so the records need not be a list."""
+        report = build_report(record(26, 26) for _ in range(32))
+        assert report.occurrences[0].extra["hits"] == 32
+
+    def test_the_function_comes_from_a_sites_first_record(self) -> None:
+        """Every hit of a site has the same frames; only one is searched."""
+        report = build_report([record(26, 26), record(26, 26, bt="")])
+        assert report.occurrences[0].function is not None
 
     def test_pristine_source_lines_are_preserved(self) -> None:
         report = build_report([record(26, 26)])
@@ -480,12 +500,53 @@ class TestAxmViolationAnalyzer:
         with pytest.raises(InstrumentationError, match="could not build"):
             AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
 
-    def test_the_raw_log_is_copied_out_before_the_tree_is_discarded(
+    def test_the_raw_log_is_moved_into_the_artifacts(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
+        """Written in the workspace, then moved: one copy, and none in /tmp."""
         kept = tmp_path / "instrument"
         AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
         assert (kept / "001" / LOG_NAME).read_text().count("\n") == 1
+        assert not (project / "target" / WORK_DIRNAME / LOG_NAME).exists()
+
+    def test_the_log_is_written_in_the_projects_target(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        log = Path(tool.phase("run")[2]["ANALYZER_LOG_FILE"])
+        assert log == project.resolve() / "target" / WORK_DIRNAME / LOG_NAME
+
+    def test_without_artifacts_the_log_is_removed_after_reading(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        report = AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        assert len(report.occurrences) == 1
+        assert not (project / "target" / WORK_DIRNAME / LOG_NAME).exists()
+
+    def test_a_previous_log_in_the_workspace_is_not_appended_to(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The runtime appends: a log left by an interrupted run must go first."""
+        stale = project / "target" / WORK_DIRNAME / LOG_NAME
+        stale.parent.mkdir(parents=True)
+        stale.write_text(json.dumps(record(26, 26)) + "\n")
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
+        assert AxmViolationAnalyzer(Path("/opt/analyzer")).report(project).is_clean
+
+    def test_a_previous_log_in_the_artifacts_is_not_kept(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A rerun into the same artifacts must not show the last run's log."""
+        kept = tmp_path / "instrument"
+        (kept / "001").mkdir(parents=True)
+        (kept / "001" / LOG_NAME).write_text(json.dumps(record(26, 26)) + "\n")
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
+        assert (
+            AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept)
+            .report(project)
+            .is_clean
+        )
+        assert not (kept / "001" / LOG_NAME).exists()
 
     def test_a_failed_run_still_leaves_its_output(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
