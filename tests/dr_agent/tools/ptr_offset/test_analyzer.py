@@ -26,6 +26,7 @@ from dr_agent.tools.ptr_offset.analyzer import (
     format_report,
     parse_log,
 )
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
 BACKTRACE = (
     "   0: <*mut u8 as runtime::RawPtrLoggerExt<u8>>::trkoff\n"
@@ -146,6 +147,18 @@ class TestBuildReport:
     def test_the_backtrace_is_not_carried_into_the_prompt(self) -> None:
         """`prompts` renders every extra, and a backtrace per site would swamp it."""
         assert build_report([record(26, 26)]).occurrences[0].extra == {}
+
+    def test_the_method_is_read(self) -> None:
+        raw = record(26, 26, value=-4) | {"method": "byte_sub"}
+        occurrence = build_report([raw]).occurrences[0]
+        assert isinstance(occurrence, PtrOffsetOccurrence)
+        assert (occurrence.method, occurrence.value) == ("byte_sub", -4)
+
+    def test_a_record_without_a_method_is_still_read(self) -> None:
+        """Runtimes that tracked `offset` alone log no method."""
+        occurrence = build_report([record(26, 26)]).occurrences[0]
+        assert isinstance(occurrence, PtrOffsetOccurrence)
+        assert occurrence.method is None
 
 
 class FakeTool:
@@ -615,6 +628,11 @@ class TestFormatReport:
             format_report(report)
             == "All negative pointer offsets resolved! (0 occurrences)"
         )
+
+    def test_format_report_names_the_method(self) -> None:
+        raw = record(26, 26, value=-1) | {"method": "sub"}
+        formatted = format_report(build_report([raw], root=Path("/tmp/staged")))
+        assert formatted.endswith("Line 26, Col 26 | value: -1 | method: sub")
 
     def test_format_report_grouped_by_function(self) -> None:
         bt2 = BACKTRACE.replace("26:26", "30:10")

@@ -113,6 +113,7 @@ class _Record(NamedTuple):
     line: int
     column: int
     value: int
+    method: str | None
     backtrace: str
 
 
@@ -131,6 +132,7 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
         line=reported,
         column=column,
         value=value,
+        method=str(raw["method"]) if raw.get("method") else None,
         backtrace=str(raw.get("bt", "")),
     )
 
@@ -168,6 +170,7 @@ def build_report(
                 file=Path(record.file),
                 span=Span(line=record.line, column=record.column),
                 value=record.value,
+                method=record.method,
                 function=function,
                 ordinal=ordinals[group],
             )
@@ -469,6 +472,8 @@ def format_report(report: InstrumentationReport, *, function: str | None = None)
             val = (
                 f" | value: {occ.value}" if isinstance(occ, PtrOffsetOccurrence) else ""
             )
+            if isinstance(occ, PtrOffsetOccurrence) and occ.method:
+                val += f" | method: {occ.method}"
             lines.append(f"  - {loc}{val}")
         lines.append("")
     return "\n".join(lines).strip()

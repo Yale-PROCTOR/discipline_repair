@@ -32,6 +32,31 @@ def test_ptr_offset_occurrence_requires_value() -> None:
     assert occ.describe() == "line=81,column=12 -- offset value `-558`"
 
 
+def test_ptr_offset_occurrence_names_its_method() -> None:
+    occ = PtrOffsetOccurrence(
+        file=Path("src/lib.rs"),
+        span=Span(line=81, column=12),
+        value=-4,
+        method="byte_sub",
+    )
+    assert occ.describe() == "line=81,column=12 -- offset value `-4` via `byte_sub`"
+
+
+def test_renaming_the_method_keeps_the_site() -> None:
+    """A repair that turns `offset(-1)` into `sub(1)` has not removed the site."""
+
+    def occurrence(method: str) -> PtrOffsetOccurrence:
+        return PtrOffsetOccurrence(
+            file=Path("src/lib.rs"),
+            span=Span(line=81, column=12),
+            value=-1,
+            function="walk",
+            method=method,
+        )
+
+    assert occurrence("offset").key() == occurrence("sub").key()
+
+
 def test_ptr_offset_tool_conforms_to_protocol() -> None:
     tool: DisciplineTool = PtrOffsetTool(DummyInstrumentation())
     assert tool.name == "ptr-offset"

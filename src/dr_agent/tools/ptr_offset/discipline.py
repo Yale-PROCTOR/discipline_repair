@@ -45,10 +45,17 @@ class PtrOffsetOccurrence(Occurrence):
     """Negative pointer offset occurrence observed at runtime."""
 
     value: int
+    """The backward move as a signed count: elements, or bytes for the `byte_`
+    methods."""
+    method: str | None = None
+    """The pointer method that moved backward (`offset`, `sub`, `byte_add`, ...);
+    absent from logs of runtimes that tracked `offset` alone.  Not part of
+    `key()`: a repair that only renames the method has not removed the site."""
 
     @override
     def describe(self) -> str:
-        return f"{self.span.identity()} -- offset value `{self.value}`"
+        via = f" via `{self.method}`" if self.method else ""
+        return f"{self.span.identity()} -- offset value `{self.value}`{via}"
 
 
 _CHECK_SCRIPT = ".scripts/check_offsets.sh"
