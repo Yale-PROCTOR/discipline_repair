@@ -95,16 +95,15 @@ class TestEnclosingFunction:
 
 
 class TestBuildReport:
-    def test_hits_are_counted_per_site(self) -> None:
-        """The tool logs a line per dynamic hit, not per site."""
+    def test_a_site_logged_by_several_vectors_is_one_occurrence(self) -> None:
+        """Every test vector reaching a site logs it once."""
         report = build_report([record(26, 26)] * 32)
         assert len(report.occurrences) == 1
-        assert report.occurrences[0].extra["hits"] == 32
 
     def test_records_can_be_streamed(self) -> None:
         """The report is built in one pass, so the records need not be a list."""
         report = build_report(record(26, 26) for _ in range(32))
-        assert report.occurrences[0].extra["hits"] == 32
+        assert len(report.occurrences) == 1
 
     def test_the_function_comes_from_a_sites_first_record(self) -> None:
         """Every hit of a site has the same frames; only one is searched."""
@@ -146,7 +145,7 @@ class TestBuildReport:
 
     def test_the_backtrace_is_not_carried_into_the_prompt(self) -> None:
         """`prompts` renders every extra, and a backtrace per site would swamp it."""
-        assert set(build_report([record(26, 26)]).occurrences[0].extra) == {"hits"}
+        assert build_report([record(26, 26)]).occurrences[0].extra == {}
 
 
 class FakeTool:
@@ -630,8 +629,8 @@ class TestFormatReport:
             in formatted
         )
         assert "Function: src/main.rs::lz_copy (2 occurrence(s)):" in formatted
-        assert "Line 26, Col 26 | value: -9 | hits: 1" in formatted
-        assert "Line 30, Col 10 | value: -1 | hits: 1" in formatted
+        assert "Line 26, Col 26 | value: -9\n" in formatted
+        assert formatted.endswith("Line 30, Col 10 | value: -1")
 
     def test_format_report_filtered_function_with_occurrences(self) -> None:
         records = [
@@ -645,7 +644,7 @@ class TestFormatReport:
             in formatted
         )
         assert "Function: src/main.rs::lz_copy (1 occurrence(s)):" in formatted
-        assert "Line 26, Col 26 | value: -9 | hits: 1" in formatted
+        assert formatted.endswith("Line 26, Col 26 | value: -9")
         assert "50" not in formatted
 
     def test_format_report_filtered_function_clean(self) -> None:

@@ -195,20 +195,17 @@ def build_report(
 ) -> InstrumentationReport:
     """Aggregate raw log records into one occurrence per site.
 
-    The tool logs a line per dynamic hit, in no particular order, so hits are
-    counted and sites are sorted positionally.  Only a site's first record is kept,
-    and its function recovered from that record's backtrace alone: memory and time
-    then follow the number of sites, not of hits.
+    The tool logs a line per dynamic hit, in no particular order; sites are sorted
+    positionally.  Only a site's first record is kept, and its function recovered
+    from that record's backtrace alone: memory and time then follow the number of
+    sites, not of hits.
     """
     first: dict[tuple[str, int, int], _Record] = {}
-    hits: Counter[tuple[str, int, int]] = Counter()
     for raw in records:
         record = _read(raw, root=root)
         if record is None:
             continue
-        site = (record.file, record.line, record.column)
-        first.setdefault(site, record)
-        hits[site] += 1
+        first.setdefault((record.file, record.line, record.column), record)
 
     ordinals: Counter[tuple[str, str | None, int]] = Counter()
     occurrences: list[AxmViolationOccurrence] = []
@@ -228,7 +225,6 @@ def build_report(
                 by_tag=record.by_tag,
                 function=function,
                 ordinal=ordinals[group],
-                extra={"hits": hits[site]},
             )
         )
         ordinals[group] += 1
@@ -528,8 +524,7 @@ def format_report(report: InstrumentationReport, *, function: str | None = None)
                 if isinstance(occ, AxmViolationOccurrence) and occ.by_site
                 else ""
             )
-            hits = f" | hits: {occ.extra['hits']}" if "hits" in occ.extra else ""
-            lines.append(f"  - {loc}{access}{by_site}{hits}")
+            lines.append(f"  - {loc}{access}{by_site}")
         lines.append("")
     return "\n".join(lines).strip()
 

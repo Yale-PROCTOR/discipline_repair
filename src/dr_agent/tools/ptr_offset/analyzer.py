@@ -68,8 +68,9 @@ def default_root() -> Path:
 def parse_log(lines: str | Iterable[str]) -> Iterator[dict[str, Any]]:
     """Decode the tool's JSON-lines log lazily, skipping anything unreadable.
 
-    The runtime logs a line per dynamic hit, with its backtrace, so a log can reach
-    gigabytes: given an open file, records are decoded one at a time.
+    Records carry a backtrace each, and an older runtime logs one per dynamic hit,
+    so a log can reach gigabytes: given an open file, records are decoded one at a
+    time.
     """
     if isinstance(lines, str):
         lines = lines.splitlines()
@@ -141,20 +142,18 @@ def build_report(
 ) -> InstrumentationReport:
     """Aggregate raw log records into one occurrence per site.
 
-    The tool logs a line per dynamic hit, in no particular order, so hits are
-    counted and sites are sorted positionally.  Only a site's first record is kept,
-    and its function recovered from that record's backtrace alone: memory and time
-    then follow the number of sites, not of hits.
+    The runtime logs a site's first hit in each process, so once per test vector
+    reaching it, in no particular order; sites are sorted positionally.  Only a
+    site's first record is kept, and its function recovered from that record's
+    backtrace alone: memory and time then follow the number of sites, not of
+    records.
     """
     first: dict[tuple[str, int, int], _Record] = {}
-    hits: Counter[tuple[str, int, int]] = Counter()
     for raw in records:
         record = _read(raw, root=root)
         if record is None:
             continue
-        site = (record.file, record.line, record.column)
-        first.setdefault(site, record)
-        hits[site] += 1
+        first.setdefault((record.file, record.line, record.column), record)
 
     ordinals: Counter[tuple[str, str | None, int]] = Counter()
     occurrences: list[PtrOffsetOccurrence] = []
@@ -171,7 +170,6 @@ def build_report(
                 value=record.value,
                 function=function,
                 ordinal=ordinals[group],
-                extra={"hits": hits[site]},
             )
         )
         ordinals[group] += 1
@@ -471,8 +469,7 @@ def format_report(report: InstrumentationReport, *, function: str | None = None)
             val = (
                 f" | value: {occ.value}" if isinstance(occ, PtrOffsetOccurrence) else ""
             )
-            hits = f" | hits: {occ.extra['hits']}" if "hits" in occ.extra else ""
-            lines.append(f"  - {loc}{val}{hits}")
+            lines.append(f"  - {loc}{val}")
         lines.append("")
     return "\n".join(lines).strip()
 

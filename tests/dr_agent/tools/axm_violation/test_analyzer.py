@@ -170,16 +170,15 @@ class TestEnclosingFunction:
 
 
 class TestBuildReport:
-    def test_hits_are_counted_per_site(self) -> None:
+    def test_a_site_hit_many_times_is_one_occurrence(self) -> None:
         """The tool logs a line per dynamic hit, not per site."""
         report = build_report([record(26, 26)] * 32)
         assert len(report.occurrences) == 1
-        assert report.occurrences[0].extra["hits"] == 32
 
     def test_records_can_be_streamed(self) -> None:
         """The report is built in one pass, so the records need not be a list."""
         report = build_report(record(26, 26) for _ in range(32))
-        assert report.occurrences[0].extra["hits"] == 32
+        assert len(report.occurrences) == 1
 
     def test_the_function_comes_from_a_sites_first_record(self) -> None:
         """Every hit of a site has the same frames; only one is searched."""
@@ -216,7 +215,7 @@ class TestBuildReport:
 
     def test_the_backtrace_is_not_carried_into_the_prompt(self) -> None:
         """`prompts` renders every extra, and a backtrace per site would swamp it."""
-        assert set(build_report([record(26, 26)]).occurrences[0].extra) == {"hits"}
+        assert build_report([record(26, 26)]).occurrences[0].extra == {}
 
     def test_parses_combined_site_field(self) -> None:
         records = [
@@ -580,7 +579,6 @@ class TestAxmViolationAnalyzer:
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=records))
         report = AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
         assert len(report.occurrences) == 1
-        assert report.occurrences[0].extra["hits"] == 2
 
 
 class TestCli:

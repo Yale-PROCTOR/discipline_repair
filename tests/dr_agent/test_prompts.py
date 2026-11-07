@@ -27,7 +27,7 @@ def test_render_prompt_basic(tmp_path: Path) -> None:
                 span=Span(line=494, column=27),
                 value=-1,
                 function="cp_block",
-                extra={"hits": 313},
+                extra={"pointer": "dst"},
             ),
         ),
     )
@@ -40,7 +40,7 @@ def test_render_prompt_basic(tmp_path: Path) -> None:
     assert "# Custom Tool Instructions" in prompt
     assert f"Workspace: `{tmp_path}`" in prompt
     assert "Function: `cp_block`" in prompt
-    assert "line=494,column=27 -- offset value `-1` (hits=313)" in prompt
+    assert "line=494,column=27 -- offset value `-1` (pointer='dst')" in prompt
     assert "## Verification Tools:" not in prompt
 
 
