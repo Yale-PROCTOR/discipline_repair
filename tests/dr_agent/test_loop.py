@@ -7,6 +7,7 @@ genuinely exercised.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import override
@@ -29,8 +30,8 @@ from dr_agent.models import (
     TestResult,
 )
 from dr_agent.testrunner import ScriptedTestRunner
-from dr_agent.tools.base import Occurrence
-from dr_agent.tools.ptr_offset.discipline import PtrOffsetTool
+from dr_agent.tools.base import Instrumentation, Occurrence, Span
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence, PtrOffsetTool
 
 PASSING = [TestResult(outcome=TestOutcome.PASSED)]
 FAILING = [TestResult(outcome=TestOutcome.FAILED, detail="vector 2 mismatch")]
@@ -250,6 +251,95 @@ class TestRejection:
         assert len(agent.prompts) == 2
         assert "rejected" in agent.prompts[1]
         assert "no occurrences resolved" in agent.prompts[1]
+
+
+class BackwardMoveScan(Instrumentation):
+    """Stands in for ptr-offset over the workspace's source: one occurrence per
+    backward move, at its receiver, naming its method, as the analyzer reports
+    once every backward-moving method is tracked."""
+
+    name = "backward-move-scan"
+
+    _MOVE = re.compile(r"\b\w+\.(?P<method>offset)\(-\d+\)|\b\w+\.(?P<sub>sub)\(\d+\)")
+
+    @override
+    def report(self, project: Path) -> InstrumentationReport:
+        occurrences = []
+        lines = (project / "src" / "lib.rs").read_text().splitlines()
+        for number, line in enumerate(lines, start=1):
+            for move in self._MOVE.finditer(line):
+                occurrences.append(
+                    PtrOffsetOccurrence(
+                        file=Path("src/lib.rs"),
+                        span=Span(line=number, column=move.start() + 1),
+                        value=-1,
+                        function="walk",
+                        method=move["method"] or move["sub"],
+                    )
+                )
+        return InstrumentationReport(occurrences=tuple(occurrences))
+
+
+WALK_BACK = "unsafe fn walk(p: *const u8) -> u8 { *p.offset(-1) }\n"
+
+
+def rewrites(old: str, new: str) -> Callable[[Path], None]:
+    """An agent stand-in that replaces `old` with `new` in the source file."""
+
+    def effect(workspace: Path) -> None:
+        source = workspace / "src" / "lib.rs"
+        source.write_text(source.read_text().replace(old, new))
+
+    return effect
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestRenamedBackwardMove:
+    """A backward move under another method's name is not a repair (issue 4, §3)."""
+
+    @pytest.fixture
+    def walking_back(self, config: RunConfig) -> RunConfig:
+        (config.rust_project / "src" / "lib.rs").write_text(WALK_BACK)
+        return config.model_copy(update={"max_attempts_per_target": 1})
+
+    def test_renaming_offset_to_sub_is_rejected(self, walking_back: RunConfig) -> None:
+        result = run_repair(
+            walking_back,
+            tools=[PtrOffsetTool(BackwardMoveScan())],
+            agent=FakeAgentBinary(rewrites("p.offset(-1)", "p.sub(1)")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        verdict = result.iterations[0].verdict
+        assert verdict is not None and not verdict.accepted
+        assert verdict.resolved == ()
+        assert "no occurrences resolved" in verdict.reasons
+        assert result.unrepaired == ("src/lib.rs::<file>",)
+        output = walking_back.output / "src" / "lib.rs"
+        assert output.read_text() == WALK_BACK
+
+    def test_the_prompt_names_the_method(self, walking_back: RunConfig) -> None:
+        agent = FakeAgentBinary()
+        run_repair(
+            walking_back,
+            tools=[PtrOffsetTool(BackwardMoveScan())],
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert "offset value `-1` via `offset`" in agent.prompts[0]
+
+    def test_a_forward_move_from_a_base_is_accepted(
+        self, walking_back: RunConfig
+    ) -> None:
+        """The control: the scan does not reject every edit."""
+        result = run_repair(
+            walking_back,
+            tools=[PtrOffsetTool(BackwardMoveScan())],
+            agent=FakeAgentBinary(rewrites("p.offset(-1)", "base.add(pos - 1)")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.repaired_all
+        verdict = result.iterations[0].verdict
+        assert verdict is not None and verdict.accepted
 
 
 class TestBuildFailure:
