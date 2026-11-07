@@ -21,6 +21,15 @@ The repair is to stop moving a raw pointer and instead keep the original base
 pointer fixed while tracking the current position as a separate integer offset.
 Every access then computes a non-negative index relative to that base.
 
+This prepares the code for a later type-directed translation, which can turn a
+pointer into a slice only if every access through it is a non-negative index from a
+fixed base. So the only pointer arithmetic the repaired code may keep is a
+non-negative forward move from that base (`base.add(i)`, or `base.offset(i)` with
+`i >= 0`). Moving backward under another name (`sub`, `wrapping_sub`,
+`wrapping_offset`, the `byte_` methods, `add` of a negative cast) is still reported.
+Address arithmetic (`with_addr`, `map_addr`, casting pointers to integers and back)
+defeats that translation entirely: do not introduce it.
+
 Note that an offset argument may be negative even when the resulting pointer never
 precedes the base -- a cursor that alternately advances and retreats while drifting
 forward overall is the common case. Such code is still in scope: the negative
