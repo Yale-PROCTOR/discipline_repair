@@ -18,6 +18,7 @@ import dr_agent.tools.axm_violation.analyzer as analyzer_mod
 from dr_agent.command import CommandResult
 from dr_agent.instrument import InstrumentationError
 from dr_agent.tools.axm_violation.analyzer import (
+    LINEAGE_NAME,
     LOG_NAME,
     WORK_DIRNAME,
     AxmViolationAnalyzer,
@@ -338,8 +339,10 @@ class FakeTool:
         build_exit: int = 0,
         run_exit: int = 0,
         tool_build_exit: int = 0,
+        lineage: Sequence[Mapping[str, object]] = (),
     ) -> None:
         self._records = list(records)
+        self._lineage = list(lineage)
         self._build_exit = build_exit
         self._run_exit = run_exit
         self._tool_build_exit = tool_build_exit
@@ -394,6 +397,14 @@ class FakeTool:
                 log_file.write_text(
                     "".join(json.dumps(r) + "\n" for r in self._records)
                 )
+            if self._run_exit == 0 and self._lineage:
+                # Beside the log, and appended to, as the runtime does.
+                lineage_file = Path(env_dict["ANALYZER_LOG_FILE"]).with_name(
+                    LINEAGE_NAME
+                )
+                lineage_file.parent.mkdir(parents=True, exist_ok=True)
+                with lineage_file.open("a") as out:
+                    out.writelines(json.dumps(r) + "\n" for r in self._lineage)
             return CommandResult(
                 argv=args,
                 exit_code=self._run_exit,
@@ -623,6 +634,53 @@ class TestAxmViolationAnalyzer:
         )
         assert not (kept / "001" / LOG_NAME).exists()
         assert not (kept / "001" / f"{LOG_NAME}.xz").exists()
+
+    def test_the_lineage_log_is_kept_compressed_beside_the_log(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeTool(records=[record(2, 35)], lineage=[{"reason": "StaleMemory"}])
+        monkeypatch.setattr(analyzer_mod, "run_command", fake)
+        kept = tmp_path / "instrument"
+        AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
+        with lzma.open(kept / "001" / f"{LINEAGE_NAME}.xz", "rt") as lineage:
+            assert json.loads(lineage.read()) == {"reason": "StaleMemory"}
+        assert not (project / "target" / WORK_DIRNAME / LINEAGE_NAME).exists()
+
+    def test_each_call_keeps_only_its_own_lineage(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The runtime appends: a lineage log left in the workspace must go first."""
+        stale = project / "target" / WORK_DIRNAME / LINEAGE_NAME
+        stale.parent.mkdir(parents=True)
+        stale.write_text(json.dumps({"reason": "old"}) + "\n")
+        fake = FakeTool(lineage=[{"reason": "new"}])
+        monkeypatch.setattr(analyzer_mod, "run_command", fake)
+        kept = tmp_path / "instrument"
+        analyzer = AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept)
+        analyzer.report(project)
+        analyzer.report(project)
+        for call in ("001", "002"):
+            with lzma.open(kept / call / f"{LINEAGE_NAME}.xz", "rt") as lineage:
+                assert lineage.read().splitlines() == [json.dumps({"reason": "new"})]
+
+    def test_a_previous_lineage_in_the_artifacts_is_not_kept(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        kept = tmp_path / "instrument"
+        (kept / "001").mkdir(parents=True)
+        with lzma.open(kept / "001" / f"{LINEAGE_NAME}.xz", "wt") as lineage:
+            lineage.write(json.dumps({"reason": "old"}) + "\n")
+        monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
+        AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
+        assert not (kept / "001" / f"{LINEAGE_NAME}.xz").exists()
+
+    def test_without_artifacts_the_lineage_log_is_removed(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeTool(records=[record(2, 35)], lineage=[{"reason": "StaleMemory"}])
+        monkeypatch.setattr(analyzer_mod, "run_command", fake)
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        assert not (project / "target" / WORK_DIRNAME / LINEAGE_NAME).exists()
 
     def test_a_failed_run_still_leaves_its_output(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 WORK_DIRNAME = "dr-instrument"  # under the project's target/
 LOG_NAME = "AXM_ANALYSIS.jsonl"
+LINEAGE_NAME = "AXM_LINEAGE.jsonl"
+"""Where the runtime records lost lineage, beside the log; kept as evidence only."""
 DEFAULT_TOOLCHAIN = "nightly-2025-06-23"
 
 _FRAME = re.compile(
@@ -324,7 +326,9 @@ class AxmViolationAnalyzer(Instrumentation):
         # and not in the evidence until the run is over (`_keep` compresses it there).
         log = project_abs / "target" / WORK_DIRNAME / LOG_NAME
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.unlink(missing_ok=True)  # the runtime appends
+        lineage = log.with_name(LINEAGE_NAME)
+        log.unlink(missing_ok=True)  # the runtime appends, to both
+        lineage.unlink(missing_ok=True)
         try:
             # Phase A: Compile and instrument the crate
             compile_res = self._compile(
@@ -367,6 +371,7 @@ class AxmViolationAnalyzer(Instrumentation):
         finally:
             if self._artifacts is None:
                 log.unlink(missing_ok=True)
+                lineage.unlink(missing_ok=True)
 
     def _compile(
         self, project: Path, *, toolchain: str, target_dir: Path
@@ -433,7 +438,9 @@ class AxmViolationAnalyzer(Instrumentation):
         return env
 
     def _keep(self, exercise: CommandResult, *, log: Path) -> Path:
-        """Record the call's output, and move its log into the artifacts, compressed.
+        """Record the call's output, and move its logs into the artifacts, compressed.
+
+        The lineage log, if the runtime wrote one, goes beside the violation log.
 
         Returns where the log now is: in the artifacts (`keep_log`), or where it was
         written when there are none.
@@ -448,6 +455,10 @@ class AxmViolationAnalyzer(Instrumentation):
         (into / LOG_NAME).unlink(missing_ok=True)  # kept uncompressed before
         if log.exists():
             keep_log(log, into)
+        lineage = log.with_name(LINEAGE_NAME)
+        (into / (LINEAGE_NAME + KEPT_LOG_SUFFIX)).unlink(missing_ok=True)
+        if lineage.exists():
+            keep_log(lineage, into)
         return kept
 
     def _build_tool(self, *, toolchain: str) -> None:
