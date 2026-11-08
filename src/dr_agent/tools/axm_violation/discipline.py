@@ -26,35 +26,51 @@ both concurrently.
 
 In translated C code, raw pointers often alias each other while performing interleaved
 writes. When an invalidated pointer is subsequently dereferenced (read or written),
-the dynamic analysis flags an AXM violation.
-
-The repair is to restructure the pointer access patterns to satisfy Rust borrow rules:
-1. Split borrows: if pointers access disjoint regions or fields, ensure the borrow
-   checker can verify their independence (e.g. using disjoint slice indexing or
-   separate subfields).
-2. Use non-overlapping indexing: instead of multiple aliased mutable pointers, keep a
-   single base slice or buffer and index into it.
-3. Eliminate interleaved writes across aliases: ensure writes finish before derived
-   aliases are read, or avoid retaining multiple active references to the same memory.
+or a pointer obtained from a struct field is used outside that field, the dynamic
+analysis flags an AXM violation.
 
 ## Reading an occurrence
 
 Each occurrence is `<location>: invalid <read|write> through <pointer> (<loc>)`, then
 one line per cause: `caused by the write at <loc> through <pointer> (<loc>)`. The
 location after a pointer is where it got its value: an assignment, the call that
-passed it, or, for a pointer that came from outside (FFI), its first use. A temporary
+passed it, or, for a pointer whose origin the analysis could not follow (e.g. one
+from C code), its first use. A temporary
 is named after the pointer it was computed from (`a temporary from `p``).
 `derived from <pointer>` names the pointer the accessed one was obtained from, when
-the write invalidated that one rather than the accessed pointer itself. The two
-pointers were live over the same memory at the same time, which references do not
-allow: the repair belongs at their origins, which can be in other functions than the
-access.
+the write invalidated that one rather than the accessed pointer itself. These
+locations can be in other functions than the access.
 
 A cause can also be `outside the field it was borrowed from at <loc>`: the pointer
 was obtained from a struct field at `<loc>`, and the access reaches memory outside
 that field (a header before it, the struct around it, or the next fields used as an
-array). A reference to a field cannot do that: keep a pointer to the whole object,
-or make the fields an array. Up to three causes are listed; the rest are counted.
+array), which a reference to the field cannot do. Up to three causes are listed; the
+rest are counted.
+
+## Repairing
+
+Goal: after the repair, while an object is written through one pointer, no other
+pointer to it is in use; pointers that only read may coexist. A violation means two
+pointers to the same memory were live together while one of them wrote; the repair
+removes that overlap without changing behaviour. Reason from the code at the
+locations an occurrence names: where each pointer got its value, and where the write
+is.
+
+How the analysis judges a repair: a pointer obtained from another (by an offset, a
+cast, a copy, or a call that returns it) counts as the same borrow, so it overlaps
+its source and its siblings even when they touch different elements. Only distinct
+struct fields are told apart. A repair that still writes through one such pointer
+while another is in use is reported again.
+
+Some repairs that have worked for code like this, if one fits:
+- Derive every access from one pointer, computing positions from it, rather than
+  keeping a pointer per part or per role.
+- End the use of one pointer before the other is written through: finish the writes
+  first, or take the pointer again afterwards.
+- Change what is borrowed: point to the whole object rather than one field to reach
+  the others; turn consecutive fields used as an array into an array.
+They are not the only ones; any repair that reaches the goal and keeps behaviour is
+fine.
 
 ## Constraints
 
@@ -62,12 +78,15 @@ or make the fields an array. Up to three causes are listed; the rest are counted
   elsewhere on the machine; it is not yours to read or change.
 - Preserve observable behaviour exactly. The test suite must still pass.
 - Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
-  function. This crate is a library and its public API is fixed.
+  function: those are the crate's fixed API. Keep the layout of `#[repr(C)]` types
+  that exported functions use.
 - Keep the change scoped to the target below and to the code at the locations its
   occurrences name: where each pointer got its value and where the invalidating
-  write is. These can be in other functions or files than the target; change them
-  when that is where the two pointers start to overlap. Do not restructure
-  unrelated code, reformat the file, or 'improve' anything you were not asked about.
+  write is, and to what those changes require to compile and keep behaviour: the
+  declaration of a struct or parameter you change, and its other uses. These can be
+  in other functions or files than the target; change them when that is where the
+  two pointers start to overlap. Do not restructure unrelated code, reformat the
+  file, or 'improve' anything you were not asked about.
 """
 
 

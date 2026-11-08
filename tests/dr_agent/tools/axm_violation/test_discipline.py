@@ -197,6 +197,14 @@ def test_axm_violation_tool_conforms_to_protocol() -> None:
     assert tool.report(Path()).is_clean
 
 
+def test_the_instructions_state_the_goal_and_how_repairs_are_judged() -> None:
+    """The repairs listed are examples; the goal and the analysis's rules are not."""
+    instructions = AxmViolationTool(DummyInstrumentation()).instructions
+    assert "pointers that only read may coexist" in instructions
+    assert "counts as the same borrow" in instructions
+    assert "They are not the only ones" in instructions
+
+
 def test_axm_violation_tool_scaffolding(tmp_path: Path) -> None:
     tool = AxmViolationTool(DummyInstrumentation())
     tool.scaffold_workspace(tmp_path, repo_root=tmp_path / "repo")
