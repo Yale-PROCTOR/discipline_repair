@@ -77,6 +77,39 @@ class TestDescribe:
         occ = _occurrence(AxmCause(by_site="src/lib.rs:10:5", pointer="<temp>"))
         assert "invalid read through a temporary" in occ.describe()
 
+    def test_a_temporary_is_named_after_the_pointer_it_derives_from(self) -> None:
+        occ = _occurrence(
+            AxmCause(
+                by_site="src/lib.rs:81:21",
+                pointer="<temp>",
+                pointer_site="src/lib.rs:83:39",
+                pointer_from="raw",
+                by_pointer="<temp>",
+                by_pointer_site="src/lib.rs:81:22",
+                by_pointer_from="raw",
+            )
+        )
+        assert occ.describe().splitlines()[1] == (
+            "  invalidated by a write at src/lib.rs:81:21 through a temporary "
+            "derived from `raw`, which got its value at src/lib.rs:81:22"
+        )
+        assert (
+            occ.describe()
+            .splitlines()[0]
+            .endswith(
+                "invalid read through a temporary derived from `raw`, "
+                "which got its value at src/lib.rs:83:39"
+            )
+        )
+
+    def test_a_temporary_derived_from_a_temporary_is_not_named(self) -> None:
+        occ = _occurrence(
+            AxmCause(by_site="src/lib.rs:10:5", pointer="<temp>", pointer_from="<temp>")
+        )
+        assert (
+            occ.describe().splitlines()[0].endswith("invalid read through a temporary")
+        )
+
     def test_causes_beyond_the_listed_ones_are_counted(self) -> None:
         occ = _occurrence(AxmCause(by_site="src/lib.rs:10:5"), more=2)
         assert occ.describe().splitlines()[-1] == "  and 2 more causes"

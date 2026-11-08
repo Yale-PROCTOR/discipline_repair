@@ -76,11 +76,14 @@ def nested_record(
     tag_name: str = "q",
     by_tag_name: str = "p",
     bt: str = BACKTRACE,
+    tag_from: str | None = None,
 ) -> dict[str, object]:
+    derived = {} if tag_from is None else {"from": tag_from}
     return {
         "tag": {
             "metadata": {
                 "name": tag_name,
+                **derived,
                 "site": {
                     "file": "src/main.rs",
                     "line": 4,
@@ -327,6 +330,17 @@ class TestCauses:
         occ = build_report([raw]).occurrences[0]
         assert isinstance(occ, AxmViolationOccurrence)
         assert occ.causes == ()
+
+    def test_a_temporary_carries_the_pointer_it_derives_from(self) -> None:
+        raw = nested_record(
+            26, 26, tag_name="<temp>", by_tag_name="<temp>", tag_from="raw"
+        )
+        occ = build_report([raw]).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert (occ.causes[0].pointer_from, occ.causes[0].by_pointer_from) == (
+            "raw",
+            "",
+        )
 
 
 class FakeTool:

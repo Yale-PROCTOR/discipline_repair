@@ -66,7 +66,9 @@ class AxmCause(BaseModel):
 
     `by_site` is the invalidating write; `pointer` is the accessed pointer and
     `by_pointer` the one the write went through, each with the location where it
-    got its value. Any part the analyzer did not record is empty.
+    got its value. A temporary also names the pointer it derives from
+    (`pointer_from`, `by_pointer_from`). Any part the analyzer did not record is
+    empty.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -76,12 +78,19 @@ class AxmCause(BaseModel):
     pointer_site: str = ""
     by_pointer: str = ""
     by_pointer_site: str = ""
+    pointer_from: str = ""
+    by_pointer_from: str = ""
 
 
-def _pointer(name: str, site: str) -> str | None:
-    """A pointer as the agent can find it: its name and where it got its value."""
+def _pointer(name: str, site: str, derived_from: str = "") -> str | None:
+    """A pointer as the agent can find it: its name and where it got its value.
+
+    A temporary has no name to find; the named pointer it derives from stands in.
+    """
     if name.startswith("<"):
         shown = "a temporary"
+        if derived_from and not derived_from.startswith("<"):
+            shown += f" derived from `{derived_from}`"
     elif name:
         shown = f"`{name}`"
     else:
@@ -101,7 +110,9 @@ class AxmViolationOccurrence(Occurrence):
 
     def details(self, indent: str = "  ") -> str:
         """The access and its causes, one per line, without the site."""
-        pointers = {_pointer(c.pointer, c.pointer_site) for c in self.causes}
+        pointers = {
+            _pointer(c.pointer, c.pointer_site, c.pointer_from) for c in self.causes
+        }
         shared = pointers.pop() if len(pointers) == 1 else None
         if not self.causes:
             return f"invalid {self.access} dereference"
@@ -113,10 +124,16 @@ class AxmViolationOccurrence(Occurrence):
                 if cause.by_site
                 else "invalidated by a write"
             )
-            by = _pointer(cause.by_pointer, cause.by_pointer_site)
+            by = _pointer(
+                cause.by_pointer, cause.by_pointer_site, cause.by_pointer_from
+            )
             if by:
                 write += f" through {by}"
-            own = None if shared else _pointer(cause.pointer, cause.pointer_site)
+            own = (
+                None
+                if shared
+                else _pointer(cause.pointer, cause.pointer_site, cause.pointer_from)
+            )
             lines.append(indent + (f"through {own}: {write}" if own else write))
         if self.more_causes:
             plural = "s" if self.more_causes > 1 else ""

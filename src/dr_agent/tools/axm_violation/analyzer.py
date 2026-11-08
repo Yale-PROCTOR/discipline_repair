@@ -134,20 +134,22 @@ def _format_site(site: Mapping[str, Any], root: Path | None) -> str:
     return file
 
 
-def _tag(raw: Any, root: Path | None) -> tuple[str, str]:
-    """The name of a record's tag and the site where it got its value.
+def _tag(raw: Any, root: Path | None) -> tuple[str, str, str]:
+    """The name of a record's tag, the site where it got its value, and the named
+    pointer it derives from (temporaries only).
 
-    Older logs carry tags as plain ids, which name nothing.
+    Older logs carry tags as plain ids, which name nothing, and no `from`.
     """
     if not isinstance(raw, Mapping):
-        return "", ""
+        return "", "", ""
     metadata = raw.get("metadata", raw)
     if not isinstance(metadata, Mapping):
-        return "", ""
+        return "", "", ""
     site = metadata.get("site")
     return (
         str(metadata.get("name", "")),
         _format_site(site, root) if isinstance(site, Mapping) else "",
+        str(metadata.get("from", "")),
     )
 
 
@@ -185,8 +187,8 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
             by_site = _format_site(by_site_raw, root)
         else:
             by_site = _relative(str(by_site_raw), root)
-        pointer, pointer_site = _tag(raw.get("tag"), root)
-        by_pointer, by_pointer_site = _tag(raw.get("by_tag"), root)
+        pointer, pointer_site, pointer_from = _tag(raw.get("tag"), root)
+        by_pointer, by_pointer_site, by_pointer_from = _tag(raw.get("by_tag"), root)
     except (KeyError, TypeError, ValueError):
         logger.warning("skipping log record with invalid fields: %r", raw)
         return None
@@ -202,6 +204,8 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
             pointer_site=pointer_site,
             by_pointer=by_pointer,
             by_pointer_site=by_pointer_site,
+            pointer_from=pointer_from,
+            by_pointer_from=by_pointer_from,
         ),
         backtrace=backtrace,
     )
@@ -226,6 +230,8 @@ def _cause_order(cause: AxmCause) -> tuple[Any, ...]:
         _site_order(cause.by_pointer_site),
         cause.pointer,
         cause.by_pointer,
+        cause.pointer_from,
+        cause.by_pointer_from,
     )
 
 
