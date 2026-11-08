@@ -58,9 +58,12 @@ is.
 
 How the analysis judges a repair: a pointer obtained from another (by an offset, a
 cast, a copy, or a call that returns it) counts as the same borrow, so it overlaps
-its source and its siblings even when they touch different elements. Only distinct
-struct fields are told apart. A repair that still writes through one such pointer
-while another is in use is reported again.
+its source and its siblings even when they touch different elements. So does a
+pointer stored in memory (a struct field, an array element) and read back: it is the
+pointer that was stored, and an occurrence locates it where it was stored. Pointers
+to different objects never overlap; within one object, only distinct struct fields
+are told apart. A repair that still writes through one such pointer while another is
+in use is reported again.
 
 Some repairs that have worked for code like this, if one fits:
 - Derive every access from one pointer, computing positions from it, rather than
@@ -74,9 +77,14 @@ fine.
 
 ## Constraints
 
-- Work only inside the workspace named below. A copy of this project may exist
-  elsewhere on the machine; it is not yours to read or change.
+- Work only inside the workspace named below. Nothing else on the machine is yours
+  to read or change: not a copy of this project, nor the sources of the analysis,
+  the check script's tooling or the tests.
 - Preserve observable behaviour exactly. The test suite must still pass.
+- Do not hide a pointer from the analysis, e.g. by making it from an integer
+  (`p as usize as *mut T`, a transmute): what is reached through it is no longer
+  checked, so such a repair is rejected. The check script lists these sites under
+  "Hidden from the analysis".
 - Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
   function: those are the crate's fixed API. Keep the layout of `#[repr(C)]` types
   that exported functions use.

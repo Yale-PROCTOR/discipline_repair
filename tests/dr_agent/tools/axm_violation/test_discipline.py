@@ -203,6 +203,10 @@ def test_the_instructions_state_the_goal_and_how_repairs_are_judged() -> None:
     assert "pointers that only read may coexist" in instructions
     assert "counts as the same borrow" in instructions
     assert "They are not the only ones" in instructions
+    assert "stored in memory (a struct field, an array element) and read back" in (
+        instructions
+    )
+    assert "Do not hide a pointer from the analysis" in instructions
 
 
 def test_axm_violation_tool_scaffolding(tmp_path: Path) -> None:
