@@ -971,9 +971,17 @@ class TestFormatReport:
         formatted = format_report(report)
         assert "AXM Violation Report: 2 occurrence(s) across 1 function(s)" in formatted
         assert "Function: src/main.rs::process (2 occurrence(s)):" in formatted
-        assert "Line 26, Col 26: invalid read" in formatted
-        assert "Line 30, Col 10: invalid write" in formatted
-        assert "caused by the write at src/main.rs:20:5" in formatted
+        assert "  - src/main.rs:26:26: invalid read" in formatted
+        assert "  - src/main.rs:30:10: invalid write" in formatted
+        assert "      caused by the write at src/main.rs:20:5" in formatted
+
+    def test_occurrences_read_as_in_the_repair_prompt(self) -> None:
+        report = build_report([record(26, 26)], root=Path("/tmp/staged"))
+        occ = report.occurrences[0]
+        formatted = format_report(report)
+        first, *rest = occ.describe().splitlines()
+        assert f"  - {first}" in formatted
+        assert all(f"    {line}" in formatted for line in rest)
 
     def test_format_report_filtered_function_with_occurrences(self) -> None:
         records = [
@@ -986,8 +994,8 @@ class TestFormatReport:
             "AXM Violation Report for function `process`: 1 occurrence(s)" in formatted
         )
         assert "Function: src/main.rs::process (1 occurrence(s)):" in formatted
-        assert "Line 26, Col 26: invalid read" in formatted
-        assert "Line 50" not in formatted
+        assert "src/main.rs:26:26: invalid read" in formatted
+        assert "src/main.rs:50" not in formatted
 
     def test_format_report_filtered_function_clean(self) -> None:
         records = [record(26, 26, access="read")]

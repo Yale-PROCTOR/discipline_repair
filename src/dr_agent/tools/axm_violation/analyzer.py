@@ -584,16 +584,10 @@ def format_report(report: InstrumentationReport, *, function: str | None = None)
         count = len(target.occurrences)
         lines.append(f"Function: {target.file}::{fn} ({count} occurrence(s)):")
         for occ in target.occurrences:
-            span = occ.span
-            loc = (
-                f"Line {span.line}, Col {span.column}" if span.line else span.identity()
-            )
-            details = (
-                f": {occ.details(indent='      ')}"
-                if isinstance(occ, AxmViolationOccurrence)
-                else ""
-            )
-            lines.append(f"  - {loc}{details}")
+            # As the repair prompt shows it, so the agent reads one format.
+            first, *rest = occ.describe().splitlines()
+            lines.append(f"  - {first}")
+            lines.extend(f"    {line}" for line in rest)
         lines.append("")
     return "\n".join(lines).strip()
 
