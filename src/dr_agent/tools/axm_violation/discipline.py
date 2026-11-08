@@ -49,8 +49,11 @@ access. A site can have several causes; each is listed.
 - Preserve observable behaviour exactly. The test suite must still pass.
 - Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
   function. This crate is a library and its public API is fixed.
-- Keep the change scoped to the target below. Do not restructure unrelated code,
-  reformat the file, or 'improve' anything you were not asked about.
+- Keep the change scoped to the target below and to the code at the locations its
+  occurrences name: where each pointer got its value and where the invalidating
+  write is. These can be in other functions or files than the target; change them
+  when that is where the two pointers start to overlap. Do not restructure
+  unrelated code, reformat the file, or 'improve' anything you were not asked about.
 """
 
 
