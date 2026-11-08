@@ -360,6 +360,28 @@ class TestCauses:
             "b",
         )
 
+    def test_an_access_outside_the_field_is_a_cause(self) -> None:
+        raw = {
+            "tag": {
+                "metadata": {
+                    "name": "hdr",
+                    "site": {"file": "src/main.rs", "line": 29, "column": 29},
+                }
+            },
+            "access": "Read",
+            "site": {"file": "src/main.rs", "line": 30, "column": 12},
+            "outside": {"file": "src/main.rs", "line": 27, "column": 26},
+        }
+        occ = build_report([raw]).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.causes == (
+            AxmCause(
+                pointer="hdr",
+                pointer_site="src/main.rs:29:29",
+                outside="src/main.rs:27:26",
+            ),
+        )
+
     def test_a_record_without_a_hit_names_none(self) -> None:
         occ = build_report([nested_record(26, 26)]).occurrences[0]
         assert isinstance(occ, AxmViolationOccurrence)

@@ -48,7 +48,13 @@ is named after the pointer it was computed from (`a temporary from `p``).
 the write invalidated that one rather than the accessed pointer itself. The two
 pointers were live over the same memory at the same time, which references do not
 allow: the repair belongs at their origins, which can be in other functions than the
-access. Up to three causes are listed; the rest are counted.
+access.
+
+A cause can also be `outside the field it was borrowed from at <loc>`: the pointer
+was obtained from a struct field at `<loc>`, and the access reaches memory outside
+that field (a header before it, the struct around it, or the next fields used as an
+array). A reference to a field cannot do that: keep a pointer to the whole object,
+or make the fields an array. Up to three causes are listed; the rest are counted.
 
 ## Constraints
 
@@ -77,7 +83,9 @@ class AxmCause(BaseModel):
     got its value. A temporary also names the pointer it derives from
     (`pointer_from`, `by_pointer_from`). When the write invalidated a pointer the
     accessed one derives from, rather than the accessed one itself, `hit` names it
-    (with `hit_site`, `hit_from`). Any part the analyzer did not record is empty.
+    (with `hit_site`, `hit_from`). Instead of a write, `outside` is set when the
+    access left the field the pointer was borrowed from, at that location. Any
+    part the analyzer did not record is empty.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -92,6 +100,7 @@ class AxmCause(BaseModel):
     hit: str = ""
     hit_site: str = ""
     hit_from: str = ""
+    outside: str = ""
 
 
 def _pointer(name: str, site: str, derived_from: str = "") -> str | None:
@@ -121,8 +130,11 @@ def _accessed(cause: AxmCause) -> str | None:
     return f"{own or 'a pointer'}, derived from {hit}"
 
 
-def _write(cause: AxmCause) -> str:
-    """`caused by the write at <loc> through <pointer> (<loc>)`."""
+def _cause(cause: AxmCause) -> str:
+    """`caused by the write at <loc> through <pointer> (<loc>)`, or the field
+    the access left."""
+    if cause.outside:
+        return f"outside the field it was borrowed from at {cause.outside}"
     line = "caused by the write"
     if cause.by_site:
         line += f" at {cause.by_site}"
@@ -154,7 +166,7 @@ class AxmViolationOccurrence(Occurrence):
             first += f" through {shared}"
         lines = [first]
         for cause, own in zip(self.causes, accessed, strict=True):
-            line = _write(cause)
+            line = _cause(cause)
             if not shared and own:
                 line = f"through {own}: {line}"
             lines.append(indent + line)

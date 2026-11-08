@@ -166,6 +166,19 @@ class TestDescribe:
             "  caused by the write at src/main.rs:20:5",
         ]
 
+    def test_an_access_outside_the_field_names_where_it_was_borrowed(self) -> None:
+        occ = _occurrence(
+            AxmCause(
+                pointer="hdr",
+                pointer_site="src/main.rs:29:29",
+                outside="src/main.rs:27:26",
+            )
+        )
+        assert occ.describe().splitlines() == [
+            "src/lib.rs:282:23: invalid read through `hdr` (src/main.rs:29:29)",
+            "  outside the field it was borrowed from at src/main.rs:27:26",
+        ]
+
     def test_causes_beyond_the_listed_ones_are_counted(self) -> None:
         occ = _occurrence(AxmCause(by_site="src/lib.rs:10:5"), more=2)
         assert occ.describe().splitlines()[-1] == "  and 2 more causes"
