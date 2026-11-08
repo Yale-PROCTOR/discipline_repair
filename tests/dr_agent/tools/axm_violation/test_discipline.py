@@ -34,7 +34,7 @@ def _occurrence(*causes: AxmCause, more: int = 0) -> AxmViolationOccurrence:
 
 
 class TestDescribe:
-    def test_both_pointers_are_named_with_where_they_got_their_value(self) -> None:
+    def test_the_site_leads_and_each_pointer_has_its_origin(self) -> None:
         occ = _occurrence(
             AxmCause(
                 by_site="src/heap.rs:68:5",
@@ -44,21 +44,27 @@ class TestDescribe:
                 by_pointer_site="src/heap.rs:246:5",
             )
         )
-        assert occ.describe() == (
-            "line=282,column=23 -- invalid read through `least_tree`, "
-            "which got its value at src/heap.rs:278:5\n"
-            "  invalidated by a write at src/heap.rs:68:5 through `tree`, "
-            "which got its value at src/heap.rs:246:5"
-        )
+        assert occ.describe().splitlines() == [
+            "src/lib.rs:282:23: invalid read through `least_tree` (src/heap.rs:278:5)",
+            (
+                "  caused by the write at src/heap.rs:68:5 "
+                "through `tree` (src/heap.rs:246:5)"
+            ),
+        ]
+
+    def test_a_span_without_a_column_keeps_its_identity(self) -> None:
+        occ = AxmViolationOccurrence(file=Path("src/lib.rs"), span=Span(line=10))
+        assert occ.describe() == "src/lib.rs@line=10: invalid read dereference"
 
     def test_each_cause_has_its_own_line(self) -> None:
         occ = _occurrence(
             AxmCause(by_site="src/lib.rs:10:5", pointer="q", by_pointer="p"),
             AxmCause(by_site="src/lib.rs:12:5", pointer="q", by_pointer="r"),
         )
-        assert occ.describe().splitlines()[1:] == [
-            "  invalidated by a write at src/lib.rs:10:5 through `p`",
-            "  invalidated by a write at src/lib.rs:12:5 through `r`",
+        assert occ.describe().splitlines() == [
+            "src/lib.rs:282:23: invalid read through `q`",
+            "  caused by the write at src/lib.rs:10:5 through `p`",
+            "  caused by the write at src/lib.rs:12:5 through `r`",
         ]
 
     def test_a_site_reached_through_two_pointers_names_each(self) -> None:
@@ -67,15 +73,10 @@ class TestDescribe:
             AxmCause(by_site="src/lib.rs:10:5", pointer="s"),
         )
         assert occ.describe().splitlines() == [
-            "line=282,column=23 -- invalid read",
-            "  through `q`: invalidated by a write at src/lib.rs:10:5",
-            "  through `s`: invalidated by a write at src/lib.rs:10:5",
+            "src/lib.rs:282:23: invalid read",
+            "  through `q`: caused by the write at src/lib.rs:10:5",
+            "  through `s`: caused by the write at src/lib.rs:10:5",
         ]
-
-    def test_a_temporary_is_not_named(self) -> None:
-        """The agent cannot find a local called `<temp>`."""
-        occ = _occurrence(AxmCause(by_site="src/lib.rs:10:5", pointer="<temp>"))
-        assert "invalid read through a temporary" in occ.describe()
 
     def test_a_temporary_is_named_after_the_pointer_it_derives_from(self) -> None:
         occ = _occurrence(
@@ -83,24 +84,22 @@ class TestDescribe:
                 by_site="src/lib.rs:81:21",
                 pointer="<temp>",
                 pointer_site="src/lib.rs:83:39",
-                pointer_from="raw",
+                pointer_from="prev",
                 by_pointer="<temp>",
                 by_pointer_site="src/lib.rs:81:22",
                 by_pointer_from="raw",
             )
         )
-        assert occ.describe().splitlines()[1] == (
-            "  invalidated by a write at src/lib.rs:81:21 through a temporary "
-            "derived from `raw`, which got its value at src/lib.rs:81:22"
-        )
-        assert (
-            occ.describe()
-            .splitlines()[0]
-            .endswith(
-                "invalid read through a temporary derived from `raw`, "
-                "which got its value at src/lib.rs:83:39"
-            )
-        )
+        assert occ.describe().splitlines() == [
+            (
+                "src/lib.rs:282:23: invalid read through a temporary from `prev` "
+                "(src/lib.rs:83:39)"
+            ),
+            (
+                "  caused by the write at src/lib.rs:81:21 "
+                "through a temporary from `raw` (src/lib.rs:81:22)"
+            ),
+        ]
 
     def test_a_temporary_derived_from_a_temporary_is_not_named(self) -> None:
         occ = _occurrence(
@@ -110,6 +109,63 @@ class TestDescribe:
             occ.describe().splitlines()[0].endswith("invalid read through a temporary")
         )
 
+    def test_the_pointer_the_write_invalidated_is_named(self) -> None:
+        """Invalidated in the caller, used through the callee's parameter."""
+        occ = _occurrence(
+            AxmCause(
+                by_site="src/main.rs:22:5",
+                pointer="out",
+                pointer_site="src/main.rs:23:5",
+                by_pointer="a",
+                by_pointer_site="src/main.rs:20:27",
+                hit="b",
+                hit_site="src/main.rs:21:27",
+            )
+        )
+        assert occ.describe().splitlines() == [
+            (
+                "src/lib.rs:282:23: invalid read through `out` (src/main.rs:23:5), "
+                "derived from `b` (src/main.rs:21:27)"
+            ),
+            "  caused by the write at src/main.rs:22:5 through `a` (src/main.rs:20:27)",
+        ]
+
+    def test_an_unnamed_invalidated_pointer_is_a_temporary(self) -> None:
+        occ = _occurrence(
+            AxmCause(pointer="tree", hit="<temp>", hit_site="src/h.rs:165:30")
+        )
+        assert (
+            occ.describe()
+            .splitlines()[0]
+            .endswith("through `tree`, derived from a temporary (src/h.rs:165:30)")
+        )
+
+    def test_invalidated_pointers_that_differ_lead_each_cause(self) -> None:
+        def cause(hit: str) -> AxmCause:
+            return AxmCause(
+                by_site="src/lib.rs:6:5", pointer="src", by_pointer="dst", hit=hit
+            )
+
+        lines = _occurrence(cause("x"), cause("y")).describe().splitlines()
+        assert lines == [
+            "src/lib.rs:282:23: invalid read",
+            (
+                "  through `src`, derived from `x`: "
+                "caused by the write at src/lib.rs:6:5 through `dst`"
+            ),
+            (
+                "  through `src`, derived from `y`: "
+                "caused by the write at src/lib.rs:6:5 through `dst`"
+            ),
+        ]
+
+    def test_a_record_with_only_the_write_says_so(self) -> None:
+        occ = _occurrence(AxmCause(by_site="src/main.rs:20:5"))
+        assert occ.describe().splitlines() == [
+            "src/lib.rs:282:23: invalid read",
+            "  caused by the write at src/main.rs:20:5",
+        ]
+
     def test_causes_beyond_the_listed_ones_are_counted(self) -> None:
         occ = _occurrence(AxmCause(by_site="src/lib.rs:10:5"), more=2)
         assert occ.describe().splitlines()[-1] == "  and 2 more causes"
@@ -118,7 +174,7 @@ class TestDescribe:
         occ = AxmViolationOccurrence(
             file=Path("src/lib.rs"), span=Span(line=10, column=5), access="write"
         )
-        assert occ.describe() == "line=10,column=5 -- invalid write dereference"
+        assert occ.describe() == "src/lib.rs:10:5: invalid write dereference"
 
 
 def test_axm_violation_tool_conforms_to_protocol() -> None:

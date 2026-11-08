@@ -189,6 +189,7 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
             by_site = _relative(str(by_site_raw), root)
         pointer, pointer_site, pointer_from = _tag(raw.get("tag"), root)
         by_pointer, by_pointer_site, by_pointer_from = _tag(raw.get("by_tag"), root)
+        hit, hit_site, hit_from = _tag(raw.get("hit_tag"), root)
     except (KeyError, TypeError, ValueError):
         logger.warning("skipping log record with invalid fields: %r", raw)
         return None
@@ -206,6 +207,9 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
             by_pointer_site=by_pointer_site,
             pointer_from=pointer_from,
             by_pointer_from=by_pointer_from,
+            hit=hit,
+            hit_site=hit_site,
+            hit_from=hit_from,
         ),
         backtrace=backtrace,
     )
@@ -232,6 +236,9 @@ def _cause_order(cause: AxmCause) -> tuple[Any, ...]:
         cause.by_pointer,
         cause.pointer_from,
         cause.by_pointer_from,
+        _site_order(cause.hit_site),
+        cause.hit,
+        cause.hit_from,
     )
 
 

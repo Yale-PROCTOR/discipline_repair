@@ -342,6 +342,29 @@ class TestCauses:
             "",
         )
 
+    def test_the_pointer_the_write_hit_is_read(self) -> None:
+        raw = nested_record(26, 26)
+        raw["hit_tag"] = {
+            "metadata": {
+                "name": "<temp>",
+                "from": "b",
+                "site": {"file": "src/main.rs", "line": 21, "column": 27},
+            }
+        }
+        occ = build_report([raw]).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        cause = occ.causes[0]
+        assert (cause.hit, cause.hit_site, cause.hit_from) == (
+            "<temp>",
+            "src/main.rs:21:27",
+            "b",
+        )
+
+    def test_a_record_without_a_hit_names_none(self) -> None:
+        occ = build_report([nested_record(26, 26)]).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.causes[0].hit == ""
+
 
 class FakeTool:
     """Stands in for the analyzer binary, reproducing what it does to a tree."""
@@ -928,7 +951,7 @@ class TestFormatReport:
         assert "Function: src/main.rs::process (2 occurrence(s)):" in formatted
         assert "Line 26, Col 26: invalid read" in formatted
         assert "Line 30, Col 10: invalid write" in formatted
-        assert "invalidated by a write at src/main.rs:20:5" in formatted
+        assert "caused by the write at src/main.rs:20:5" in formatted
 
     def test_format_report_filtered_function_with_occurrences(self) -> None:
         records = [

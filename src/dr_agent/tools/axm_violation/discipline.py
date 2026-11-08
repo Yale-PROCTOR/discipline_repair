@@ -7,7 +7,12 @@ from typing import TYPE_CHECKING, Any, override
 
 from pydantic import BaseModel, ConfigDict
 
-from dr_agent.tools.base import DisciplineTool, Instrumentation, Occurrence
+from dr_agent.tools.base import (
+    DisciplineTool,
+    Instrumentation,
+    Occurrence,
+    normalise_path,
+)
 
 if TYPE_CHECKING:
     from dr_agent.models import InstrumentationReport
@@ -34,13 +39,16 @@ The repair is to restructure the pointer access patterns to satisfy Rust borrow 
 
 ## Reading an occurrence
 
-Each occurrence names the pointer that was accessed and the write that invalidated
-it: a write to the same memory through another pointer, not obtained from the first.
-Both pointers are given with the location where they got their value (an assignment,
-or the call that passed a parameter). The two pointers were live at the same time,
-which references do not allow; the repair usually belongs where that starts, often
-where the second pointer got its value, which can be in another function than the
-access. A site can have several causes; each is listed.
+Each occurrence is `<location>: invalid <read|write> through <pointer> (<loc>)`, then
+one line per cause: `caused by the write at <loc> through <pointer> (<loc>)`. The
+location after a pointer is where it got its value: an assignment, the call that
+passed it, or, for a pointer that came from outside (FFI), its first use. A temporary
+is named after the pointer it was computed from (`a temporary from `p``).
+`derived from <pointer>` names the pointer the accessed one was obtained from, when
+the write invalidated that one rather than the accessed pointer itself. The two
+pointers were live over the same memory at the same time, which references do not
+allow: the repair belongs at their origins, which can be in other functions than the
+access. Up to three causes are listed; the rest are counted.
 
 ## Constraints
 
@@ -67,8 +75,9 @@ class AxmCause(BaseModel):
     `by_site` is the invalidating write; `pointer` is the accessed pointer and
     `by_pointer` the one the write went through, each with the location where it
     got its value. A temporary also names the pointer it derives from
-    (`pointer_from`, `by_pointer_from`). Any part the analyzer did not record is
-    empty.
+    (`pointer_from`, `by_pointer_from`). When the write invalidated a pointer the
+    accessed one derives from, rather than the accessed one itself, `hit` names it
+    (with `hit_site`, `hit_from`). Any part the analyzer did not record is empty.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -80,6 +89,9 @@ class AxmCause(BaseModel):
     by_pointer_site: str = ""
     pointer_from: str = ""
     by_pointer_from: str = ""
+    hit: str = ""
+    hit_site: str = ""
+    hit_from: str = ""
 
 
 def _pointer(name: str, site: str, derived_from: str = "") -> str | None:
@@ -90,14 +102,32 @@ def _pointer(name: str, site: str, derived_from: str = "") -> str | None:
     if name.startswith("<"):
         shown = "a temporary"
         if derived_from and not derived_from.startswith("<"):
-            shown += f" derived from `{derived_from}`"
+            shown += f" from `{derived_from}`"
     elif name:
         shown = f"`{name}`"
     else:
         shown = "a pointer" if site else ""
     if not shown:
         return None
-    return f"{shown}, which got its value at {site}" if site else shown
+    return f"{shown} ({site})" if site else shown
+
+
+def _accessed(cause: AxmCause) -> str | None:
+    """The accessed pointer and, when the write invalidated another, that one."""
+    own = _pointer(cause.pointer, cause.pointer_site, cause.pointer_from)
+    hit = _pointer(cause.hit, cause.hit_site, cause.hit_from)
+    if hit is None:
+        return own
+    return f"{own or 'a pointer'}, derived from {hit}"
+
+
+def _write(cause: AxmCause) -> str:
+    """`caused by the write at <loc> through <pointer> (<loc>)`."""
+    line = "caused by the write"
+    if cause.by_site:
+        line += f" at {cause.by_site}"
+    writer = _pointer(cause.by_pointer, cause.by_pointer_site, cause.by_pointer_from)
+    return f"{line} through {writer}" if writer else line
 
 
 class AxmViolationOccurrence(Occurrence):
@@ -109,32 +139,25 @@ class AxmViolationOccurrence(Occurrence):
     """Causes beyond those in `causes`, which keeps at most `MAX_CAUSES`."""
 
     def details(self, indent: str = "  ") -> str:
-        """The access and its causes, one per line, without the site."""
-        pointers = {
-            _pointer(c.pointer, c.pointer_site, c.pointer_from) for c in self.causes
-        }
-        shared = pointers.pop() if len(pointers) == 1 else None
+        """The access and its causes, one per line, without the site.
+
+        What every cause shares (the accessed pointer, and the one it derives
+        from) is on the first line; otherwise each cause line starts with it.
+        """
         if not self.causes:
             return f"invalid {self.access} dereference"
+        accessed = [_accessed(c) for c in self.causes]
+        shared = accessed[0] if len(set(accessed)) == 1 else None
 
-        lines = [f"invalid {self.access}" + (f" through {shared}" if shared else "")]
-        for cause in self.causes:
-            write = (
-                f"invalidated by a write at {cause.by_site}"
-                if cause.by_site
-                else "invalidated by a write"
-            )
-            by = _pointer(
-                cause.by_pointer, cause.by_pointer_site, cause.by_pointer_from
-            )
-            if by:
-                write += f" through {by}"
-            own = (
-                None
-                if shared
-                else _pointer(cause.pointer, cause.pointer_site, cause.pointer_from)
-            )
-            lines.append(indent + (f"through {own}: {write}" if own else write))
+        first = f"invalid {self.access}"
+        if shared:
+            first += f" through {shared}"
+        lines = [first]
+        for cause, own in zip(self.causes, accessed, strict=True):
+            line = _write(cause)
+            if not shared and own:
+                line = f"through {own}: {line}"
+            lines.append(indent + line)
         if self.more_causes:
             plural = "s" if self.more_causes > 1 else ""
             lines.append(f"{indent}and {self.more_causes} more cause{plural}")
@@ -142,7 +165,12 @@ class AxmViolationOccurrence(Occurrence):
 
     @override
     def describe(self) -> str:
-        return f"{self.span.identity()} -- {self.details()}"
+        span = self.span
+        if span.line is not None and span.column is not None:
+            where = f"{normalise_path(self.file)}:{span.line}:{span.column}"
+        else:
+            where = f"{normalise_path(self.file)}@{span.identity()}"
+        return f"{where}: {self.details()}"
 
 
 _CHECK_SCRIPT = ".scripts/check_axm.sh"
