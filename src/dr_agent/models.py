@@ -14,6 +14,26 @@ TargetScope = Literal["file", "function"]
 """What one repair attempt covers: a whole file, or one enclosing function."""
 
 
+class ConcealedSite(BaseModel):
+    """A place where the code hides from the tool what it checks, e.g. a pointer
+    made from an integer, whose origin the analysis cannot follow.
+
+    What is reached through it is not checked, so a repair that adds one can
+    pass by making the code unreadable to the tool rather than correct.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    file: Path
+    line: int
+    column: int
+    what: str
+    """What is hidden there, e.g. "pointer `p` made from an integer"."""
+
+    def describe(self) -> str:
+        return f"{normalise_path(self.file)}:{self.line}:{self.column}: {self.what}"
+
+
 class InstrumentationReport(BaseModel):
     """The outcome of instrumenting a project and exercising it with the tests."""
 
@@ -21,6 +41,8 @@ class InstrumentationReport(BaseModel):
 
     occurrences: tuple[SerializeAsAny[Occurrence], ...] = ()
     """Each one serialized as its own class, so a tool's fields reach the artifacts."""
+    concealed: tuple[ConcealedSite, ...] = ()
+    """Sites of the whole project, whatever the occurrences are filtered to."""
     raw: dict[str, Any] | None = None
     """The undecoded report, kept for debugging while the schema is unstable."""
 
@@ -194,6 +216,9 @@ class GateVerdict(BaseModel):
 
     introduced: tuple[str, ...] = ()
     """Occurrence keys absent before the attempt and present after."""
+
+    concealed: tuple[str, ...] = ()
+    """Sites the attempt hid from the analysis (`ConcealedSite.describe`)."""
 
     reasons: tuple[str, ...] = ()
     """Why the attempt was rejected.  Empty on acceptance."""

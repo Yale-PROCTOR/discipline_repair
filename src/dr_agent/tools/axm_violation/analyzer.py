@@ -21,7 +21,7 @@ from dr_agent.instrument import (
     keep_log,
     open_log,
 )
-from dr_agent.models import InstrumentationReport
+from dr_agent.models import ConcealedSite, InstrumentationReport
 from dr_agent.targets import build_targets
 from dr_agent.testrunner import default_testinfra_root
 from dr_agent.tools.axm_violation.discipline import (
@@ -36,7 +36,13 @@ logger = logging.getLogger(__name__)
 WORK_DIRNAME = "dr-instrument"  # under the project's target/
 LOG_NAME = "AXM_ANALYSIS.jsonl"
 LINEAGE_NAME = "AXM_LINEAGE.jsonl"
-"""Where the runtime records lost lineage, beside the log; kept as evidence only."""
+"""Where the runtime records lost lineage, beside the log: evidence, and the source
+of the report's concealed sites (`concealed_sites`)."""
+CONCEALING_REASONS = {"Integer": "made from an integer"}
+"""Lost-lineage reasons that only code hiding a pointer produces: a pointer made
+from an integer comes from nowhere the analysis can follow. The other reasons
+also come from code written in good faith (a new `Vec`, a pointer loaded from
+memory)."""
 DEFAULT_TOOLCHAIN = "nightly-2025-06-23"
 
 _FRAME = re.compile(
@@ -220,6 +226,37 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
     )
 
 
+def concealed_sites(
+    records: Iterable[Mapping[str, Any]], *, root: Path | None = None
+) -> tuple[ConcealedSite, ...]:
+    """The pointers hidden from the analysis, one per site, from the lineage log's
+    records of `CONCEALING_REASONS`."""
+    sites: dict[tuple[str, int, int], ConcealedSite] = {}
+    for raw in records:
+        how = CONCEALING_REASONS.get(str(raw.get("reason", "")))
+        site = raw.get("site")
+        if how is None or not isinstance(site, Mapping):
+            continue
+        try:
+            file = normalise_path(_relative(str(site["file"]), root))
+            line = int(site["line"])
+            column = int(site.get("column", 0))
+        except (KeyError, TypeError, ValueError):
+            logger.warning("skipping lineage record without a usable site: %r", raw)
+            continue
+        name = str(raw.get("name", ""))
+        pointer = (
+            f"pointer `{name}`" if name and not name.startswith("<") else "pointer"
+        )
+        sites.setdefault(
+            (file, line, column),
+            ConcealedSite(
+                file=Path(file), line=line, column=column, what=f"{pointer} {how}"
+            ),
+        )
+    return tuple(sites[position] for position in sorted(sites))
+
+
 def _site_order(site: str) -> tuple[str, int, int]:
     """Sorts `file:line:column` by position, not as text."""
     file, numbers = site, []
@@ -372,6 +409,8 @@ class AxmViolationAnalyzer(Instrumentation):
                 log=log,
             )
             log = self._keep(exercise, log=log)
+            # Kept beside the log, compressed as it is.
+            kept_lineage = log.with_name(LINEAGE_NAME + log.name.removeprefix(LOG_NAME))
 
             if not exercise.ok:
                 raise InstrumentationError(
@@ -379,13 +418,22 @@ class AxmViolationAnalyzer(Instrumentation):
                     f"(exit {exercise.exit_code}): {exercise.output}"
                 )
 
-            if not log.exists():
+            if log.exists():
+                with open_log(log) as lines:
+                    report = build_report(parse_log(lines), root=project_abs)
+            else:
                 logger.info("no AXM violations logged for %s", project)
-                return InstrumentationReport()
-
-            with open_log(log) as lines:
-                report = build_report(parse_log(lines), root=project_abs)
-            logger.info("%d site(s) reported for %s", len(report.occurrences), project)
+                report = InstrumentationReport()
+            if kept_lineage.exists():
+                with open_log(kept_lineage) as lines:
+                    concealed = concealed_sites(parse_log(lines), root=project_abs)
+                report = report.model_copy(update={"concealed": concealed})
+            logger.info(
+                "%d site(s) reported, %d concealed, for %s",
+                len(report.occurrences),
+                len(report.concealed),
+                project,
+            )
             return report
         finally:
             if self._artifacts is None:
@@ -556,7 +604,27 @@ def _function_name(symbol: str) -> str:
 
 
 def format_report(report: InstrumentationReport, *, function: str | None = None) -> str:
-    """Format an instrumentation report grouped by target function."""
+    """Format an instrumentation report grouped by target function, then the
+    sites the code hides from the analysis, whatever the function."""
+    body = _format_occurrences(report, function=function)
+    if not report.concealed:
+        return body
+    lines = [
+        body,
+        "",
+        (
+            f"Hidden from the analysis: {len(report.concealed)} site(s). It cannot "
+            "check what is reached through them, and a repair that adds one is "
+            "rejected:"
+        ),
+    ]
+    lines.extend(f"  - {site.describe()}" for site in report.concealed)
+    return "\n".join(lines)
+
+
+def _format_occurrences(
+    report: InstrumentationReport, *, function: str | None = None
+) -> str:
     if function is not None:
         report = report.for_function(function)
         if not report.occurrences:

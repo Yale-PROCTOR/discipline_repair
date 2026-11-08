@@ -23,6 +23,7 @@ from dr_agent.tools.axm_violation.analyzer import (
     WORK_DIRNAME,
     AxmViolationAnalyzer,
     build_report,
+    concealed_sites,
     enclosing_function,
     format_report,
     parse_log,
@@ -508,6 +509,36 @@ def tool(monkeypatch: pytest.MonkeyPatch) -> FakeTool:
     return fake
 
 
+def lost(reason: str, line: int, column: int, name: str = "p") -> dict[str, Any]:
+    """A lineage record, as the runtime writes it."""
+    return {
+        "reason": reason,
+        "name": name,
+        "site": {"file": "/tmp/staged/src/main.rs", "line": line, "column": column},
+        "first_use": {"file": "/tmp/staged/src/main.rs", "line": line + 1},
+    }
+
+
+class TestConcealedSites:
+    def test_a_pointer_made_from_an_integer_is_concealed(self) -> None:
+        (site,) = concealed_sites(
+            [lost("Integer", 68, 16, "tree")], root=Path("/tmp/staged")
+        )
+        assert (
+            site.describe() == "src/main.rs:68:16: pointer `tree` made from an integer"
+        )
+
+    def test_lineage_lost_in_good_faith_is_not(self) -> None:
+        """A new `Vec`, a pointer loaded from memory: not a way to hide one."""
+        records = [lost(reason, 10, 5) for reason in ("Assign", "Load", "ForeignCall")]
+        assert concealed_sites(records) == ()
+
+    def test_one_site_per_position_and_temporaries_unnamed(self) -> None:
+        records = [lost("Integer", 9, 1, "<temp>"), lost("Integer", 9, 1, "<temp>")]
+        (site,) = concealed_sites(records, root=Path("/tmp/staged"))
+        assert site.what == "pointer made from an integer"
+
+
 class TestAxmViolationAnalyzer:
     def test_the_project_is_never_modified(self, project: Path, tool: FakeTool) -> None:
         before = (project / "src" / "main.rs").read_text()
@@ -732,6 +763,25 @@ class TestAxmViolationAnalyzer:
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
         AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
         assert not (kept / "001" / f"{LINEAGE_NAME}.xz").exists()
+
+    @pytest.mark.parametrize("kept", [True, False])
+    def test_the_report_carries_the_concealed_sites(
+        self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept: bool
+    ) -> None:
+        """Read from the lineage log, kept in the artifacts or not, and with no
+        violation left: a repair that hides every pointer leaves a clean log."""
+        site = lost("Integer", 3, 7)
+        site["site"]["file"] = str(project.resolve() / "src" / "main.rs")
+        fake = FakeTool(records=[], lineage=[site, lost("Load", 4, 2)])
+        monkeypatch.setattr(analyzer_mod, "run_command", fake)
+        artifacts = tmp_path / "instrument" if kept else None
+        report = AxmViolationAnalyzer(
+            Path("/opt/analyzer"), artifacts=artifacts
+        ).report(project)
+        assert report.is_clean
+        assert [s.describe() for s in report.concealed] == [
+            "src/main.rs:3:7: pointer `p` made from an integer"
+        ]
 
     def test_without_artifacts_the_lineage_log_is_removed(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
@@ -1005,6 +1055,21 @@ class TestFormatReport:
             formatted == "All AXM violations in function `other_func` "
             "resolved! (0 occurrences)"
         )
+
+
+class TestFormatReportConcealed:
+    def test_the_concealed_sites_follow_the_occurrences(self) -> None:
+        report = analyzer_mod.InstrumentationReport().model_copy(
+            update={
+                "concealed": concealed_sites(
+                    [lost("Integer", 68, 16, "tree")], root=Path("/tmp/staged")
+                )
+            }
+        )
+        lines = format_report(report, function="process").splitlines()
+        assert lines[0].startswith("All AXM violations in function `process` resolved")
+        assert "Hidden from the analysis: 1 site(s)" in lines[2]
+        assert lines[3] == "  - src/main.rs:68:16: pointer `tree` made from an integer"
 
 
 class TestDetectToolchain:

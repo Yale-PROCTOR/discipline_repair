@@ -35,6 +35,14 @@ class TestParsing:
         """A rename upstream should not take us out entirely."""
         assert len(parse_report({"findings": [ENTRY]}).occurrences) == 1
 
+    def test_a_written_report_replays_its_concealed_sites(self) -> None:
+        site = {"file": "src/lib.rs", "line": 3, "column": 7, "what": "pointer"}
+        written = InstrumentationReport.model_validate(
+            {"occurrences": [], "concealed": [site]}
+        )
+        replayed = parse_report(json.loads(written.model_dump_json()))
+        assert replayed.concealed == written.concealed
+
     def test_empty_report(self) -> None:
         assert parse_report({"occurrences": []}).is_clean
 

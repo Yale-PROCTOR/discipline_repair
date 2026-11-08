@@ -8,6 +8,7 @@ from __future__ import annotations
 from dr_agent.gate import evaluate
 from dr_agent.models import (
     BuildResult,
+    ConcealedSite,
     InstrumentationReport,
     TestOutcome,
     TestResult,
@@ -132,6 +133,54 @@ class TestLineDrift:
         assert verdict.introduced == ()
         assert verdict.resolved == ("src/lib.rs@fn=cp_ptr,column=9",)
         assert verdict.accepted
+
+
+def hidden(*positions: tuple[str, int, int]) -> tuple[ConcealedSite, ...]:
+    return tuple(
+        ConcealedSite(
+            file=file, line=line, column=column, what="pointer made from an integer"
+        )
+        for file, line, column in positions
+    )
+
+
+class TestConcealment:
+    """A repair must not pass by hiding pointers from the analysis."""
+
+    def test_a_new_concealed_site_is_rejected(self) -> None:
+        verdict = evaluate(
+            before=report(81),
+            after=report().model_copy(
+                update={"concealed": hidden(("src/lib.rs", 68, 16))}
+            ),
+            build=OK_BUILD,
+            tests=PASSING,
+        )
+        assert not verdict.accepted
+        assert verdict.concealed == ("src/lib.rs:68:16: pointer made from an integer",)
+        assert any("hidden from the analysis" in r for r in verdict.reasons)
+
+    def test_sites_the_baseline_had_are_not_held_against_the_repair(self) -> None:
+        """Moved by the repair, too: lines shift, the count per file does not."""
+        before = report(81).model_copy(
+            update={"concealed": hidden(("src/lib.rs", 10, 5), ("src/a.rs", 3, 1))}
+        )
+        after = report().model_copy(
+            update={"concealed": hidden(("src/lib.rs", 14, 5), ("src/a.rs", 3, 1))}
+        )
+        verdict = evaluate(before=before, after=after, build=OK_BUILD, tests=PASSING)
+        assert verdict.accepted
+        assert verdict.concealed == ()
+
+    def test_only_the_sites_at_new_positions_of_a_grown_file_are_named(self) -> None:
+        before = report(81).model_copy(
+            update={"concealed": hidden(("src/lib.rs", 10, 5))}
+        )
+        after = report().model_copy(
+            update={"concealed": hidden(("src/lib.rs", 10, 5), ("src/lib.rs", 20, 9))}
+        )
+        verdict = evaluate(before=before, after=after, build=OK_BUILD, tests=PASSING)
+        assert verdict.concealed == ("src/lib.rs:20:9: pointer made from an integer",)
 
 
 class TestUnverifiedTests:

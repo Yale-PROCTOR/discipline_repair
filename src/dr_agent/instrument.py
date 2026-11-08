@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO, override
 
-from dr_agent.models import InstrumentationReport
+from dr_agent.models import ConcealedSite, InstrumentationReport
 from dr_agent.tools.base import Instrumentation, Occurrence
 
 logger = logging.getLogger(__name__)
@@ -51,8 +51,13 @@ def parse_report(payload: Any) -> InstrumentationReport:
     else:
         raise InstrumentationError(f"unsupported report payload: {type(payload)!r}")
 
+    concealed = raw.get("concealed") if raw is not None else None
     return InstrumentationReport(
         occurrences=tuple(Occurrence.model_validate(entry) for entry in entries),
+        concealed=tuple(
+            ConcealedSite.model_validate(site)
+            for site in (concealed if isinstance(concealed, list) else ())
+        ),
         raw=raw,
     )
 
