@@ -10,7 +10,7 @@ from dr_agent.models import (
     TestOutcome,
     TestResult,
 )
-from dr_agent.tools.axm_violation.discipline import AxmViolationOccurrence
+from dr_agent.tools.axm_violation.discipline import AxmCause, AxmViolationOccurrence
 from dr_agent.tools.base import Occurrence, Span
 
 
@@ -37,9 +37,7 @@ def _axm() -> AxmViolationOccurrence:
         span=Span(line=3, column=16),
         function="update_overlap",
         access="read",
-        by_site="src/lib.rs:2:5",
-        tag_id=2,
-        by_tag=1,
+        causes=(AxmCause(by_site="src/lib.rs:2:5", pointer="q"),),
     )
 
 
@@ -50,8 +48,8 @@ class TestToolFieldsSurviveTheArtifacts:
         dumped = InstrumentationReport(occurrences=(_axm(),)).model_dump(mode="json")
         occurrence = dumped["occurrences"][0]
         assert occurrence["access"] == "read"
-        assert occurrence["by_site"] == "src/lib.rs:2:5"
-        assert (occurrence["tag_id"], occurrence["by_tag"]) == (2, 1)
+        assert occurrence["causes"][0]["by_site"] == "src/lib.rs:2:5"
+        assert occurrence["causes"][0]["pointer"] == "q"
 
     def test_a_target_keeps_the_tool_fields(self) -> None:
         target = RepairTarget(
@@ -62,7 +60,7 @@ class TestToolFieldsSurviveTheArtifacts:
     def test_a_replay_carries_them_on_and_keeps_the_identity(self) -> None:
         report = InstrumentationReport(occurrences=(_axm(),))
         replayed = parse_report(report.model_dump(mode="json"))
-        assert replayed.occurrences[0].extra["by_site"] == "src/lib.rs:2:5"
+        assert replayed.occurrences[0].extra["causes"][0]["by_site"] == "src/lib.rs:2:5"
         assert replayed.keys() == report.keys()
 
 

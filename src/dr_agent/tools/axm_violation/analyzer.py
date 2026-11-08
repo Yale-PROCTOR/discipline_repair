@@ -24,7 +24,11 @@ from dr_agent.instrument import (
 from dr_agent.models import InstrumentationReport
 from dr_agent.targets import build_targets
 from dr_agent.testrunner import default_testinfra_root
-from dr_agent.tools.axm_violation.discipline import AxmViolationOccurrence
+from dr_agent.tools.axm_violation.discipline import (
+    MAX_CAUSES,
+    AxmCause,
+    AxmViolationOccurrence,
+)
 from dr_agent.tools.base import Instrumentation, Span, normalise_path
 
 logger = logging.getLogger(__name__)
@@ -112,10 +116,37 @@ class _Record(NamedTuple):
     line: int
     column: int
     access: str
-    by_site: str
-    tag_id: int | None
-    by_tag: int | None
+    cause: AxmCause
     backtrace: str
+
+
+def _format_site(site: Mapping[str, Any], root: Path | None) -> str:
+    """`file:line:column`, or as much of it as the record has."""
+    file = _relative(str(site.get("file", "")), root)
+    line = site.get("line")
+    column = site.get("column", site.get("col"))
+    if line is not None and column is not None:
+        return f"{file}:{line}:{column}"
+    if line is not None:
+        return f"{file}:{line}"
+    return file
+
+
+def _tag(raw: Any, root: Path | None) -> tuple[str, str]:
+    """The name of a record's tag and the site where it got its value.
+
+    Older logs carry tags as plain ids, which name nothing.
+    """
+    if not isinstance(raw, Mapping):
+        return "", ""
+    metadata = raw.get("metadata", raw)
+    if not isinstance(metadata, Mapping):
+        return "", ""
+    site = metadata.get("site")
+    return (
+        str(metadata.get("name", "")),
+        _format_site(site, root) if isinstance(site, Mapping) else "",
+    )
 
 
 def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
@@ -149,29 +180,11 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
         access = str(raw.get("access", "read")).lower()
         by_site_raw = raw.get("by_site", "")
         if isinstance(by_site_raw, Mapping):
-            by_file = _relative(str(by_site_raw.get("file", "")), root)
-            by_line = by_site_raw.get("line")
-            by_col = by_site_raw.get("column", by_site_raw.get("col"))
-            if by_line is not None and by_col is not None:
-                by_site = f"{by_file}:{by_line}:{by_col}"
-            elif by_line is not None:
-                by_site = f"{by_file}:{by_line}"
-            else:
-                by_site = by_file
+            by_site = _format_site(by_site_raw, root)
         else:
             by_site = _relative(str(by_site_raw), root)
-        tag_id = (
-            int(raw["tag_id"])
-            if "tag_id" in raw and raw["tag_id"] is not None
-            else None
-        )
-        by_tag = (
-            int(raw["by_tag"])
-            if "by_tag" in raw
-            and raw["by_tag"] is not None
-            and not isinstance(raw["by_tag"], Mapping)
-            else None
-        )
+        pointer, pointer_site = _tag(raw.get("tag"), root)
+        by_pointer, by_pointer_site = _tag(raw.get("by_tag"), root)
     except (KeyError, TypeError, ValueError):
         logger.warning("skipping log record with invalid fields: %r", raw)
         return None
@@ -181,10 +194,36 @@ def _read(raw: Mapping[str, Any], *, root: Path | None) -> _Record | None:
         line=reported,
         column=column,
         access=access,
-        by_site=by_site,
-        tag_id=tag_id,
-        by_tag=by_tag,
+        cause=AxmCause(
+            by_site=by_site,
+            pointer=pointer,
+            pointer_site=pointer_site,
+            by_pointer=by_pointer,
+            by_pointer_site=by_pointer_site,
+        ),
         backtrace=backtrace,
+    )
+
+
+def _site_order(site: str) -> tuple[str, int, int]:
+    """Sorts `file:line:column` by position, not as text."""
+    file, numbers = site, []
+    for _ in range(2):
+        head, sep, tail = file.rpartition(":")
+        if not sep or not tail.isdigit():
+            break
+        file, numbers = head, [int(tail), *numbers]
+    line, column = [*numbers, 0, 0][:2]
+    return file, line, column
+
+
+def _cause_order(cause: AxmCause) -> tuple[Any, ...]:
+    return (
+        _site_order(cause.by_site),
+        _site_order(cause.pointer_site),
+        _site_order(cause.by_pointer_site),
+        cause.pointer,
+        cause.by_pointer,
     )
 
 
@@ -196,16 +235,21 @@ def build_report(
     """Aggregate raw log records into one occurrence per site.
 
     The tool logs a line per dynamic hit, in no particular order; sites are sorted
-    positionally.  Only a site's first record is kept, and its function recovered
-    from that record's backtrace alone: memory and time then follow the number of
-    sites, not of hits.
+    positionally.  A site's function is recovered from its first record's backtrace
+    alone, and its distinct causes are collected, sorted by position, and kept up
+    to `MAX_CAUSES`: memory and time then follow the number of sites and causes,
+    not of hits.
     """
     first: dict[tuple[str, int, int], _Record] = {}
+    causes: dict[tuple[str, int, int], set[AxmCause]] = {}
     for raw in records:
         record = _read(raw, root=root)
         if record is None:
             continue
-        first.setdefault((record.file, record.line, record.column), record)
+        site = (record.file, record.line, record.column)
+        first.setdefault(site, record)
+        if record.cause != AxmCause():
+            causes.setdefault(site, set()).add(record.cause)
 
     ordinals: Counter[tuple[str, str | None, int]] = Counter()
     occurrences: list[AxmViolationOccurrence] = []
@@ -215,14 +259,14 @@ def build_report(
             record.backtrace, file=record.file, line=record.line, column=record.column
         )
         group = (record.file, function, record.column)
+        site_causes = sorted(causes.get(site, ()), key=_cause_order)
         occurrences.append(
             AxmViolationOccurrence(
                 file=Path(record.file),
                 span=Span(line=record.line, column=record.column),
                 access=record.access,
-                by_site=record.by_site,
-                tag_id=record.tag_id,
-                by_tag=record.by_tag,
+                causes=tuple(site_causes[:MAX_CAUSES]),
+                more_causes=max(len(site_causes) - MAX_CAUSES, 0),
                 function=function,
                 ordinal=ordinals[group],
             )
@@ -514,17 +558,12 @@ def format_report(report: InstrumentationReport, *, function: str | None = None)
             loc = (
                 f"Line {span.line}, Col {span.column}" if span.line else span.identity()
             )
-            access = (
-                f" | access: {occ.access}"
+            details = (
+                f": {occ.details(indent='      ')}"
                 if isinstance(occ, AxmViolationOccurrence)
                 else ""
             )
-            by_site = (
-                f" | by: {occ.by_site}"
-                if isinstance(occ, AxmViolationOccurrence) and occ.by_site
-                else ""
-            )
-            lines.append(f"  - {loc}{access}{by_site}")
+            lines.append(f"  - {loc}{details}")
         lines.append("")
     return "\n".join(lines).strip()
 

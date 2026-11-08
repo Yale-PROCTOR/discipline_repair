@@ -7,6 +7,7 @@ from typing import override
 
 from dr_agent.models import InstrumentationReport, RepairTarget
 from dr_agent.tools.axm_violation.discipline import (
+    AxmCause,
     AxmViolationOccurrence,
     AxmViolationTool,
 )
@@ -22,30 +23,69 @@ class DummyInstrumentation(Instrumentation):
         return InstrumentationReport()
 
 
-def test_axm_violation_occurrence_fields_and_describe() -> None:
-    occ = AxmViolationOccurrence(
+def _occurrence(*causes: AxmCause, more: int = 0) -> AxmViolationOccurrence:
+    return AxmViolationOccurrence(
         file=Path("src/lib.rs"),
-        span=Span(line=42, column=15),
+        span=Span(line=282, column=23),
         access="read",
-        by_site="src/lib.rs:38:9",
-        tag_id=2,
-        by_tag=1,
-    )
-    assert occ.access == "read"
-    assert occ.by_site == "src/lib.rs:38:9"
-    assert occ.tag_id == 2
-    assert occ.by_tag == 1
-    assert occ.describe() == (
-        "line=42,column=15 -- invalid read dereference "
-        "(invalidated by write at src/lib.rs:38:9)"
+        causes=causes,
+        more_causes=more,
     )
 
-    occ_no_bysite = AxmViolationOccurrence(
-        file=Path("src/lib.rs"),
-        span=Span(line=10, column=5),
-        access="write",
-    )
-    assert occ_no_bysite.describe() == "line=10,column=5 -- invalid write dereference"
+
+class TestDescribe:
+    def test_both_pointers_are_named_with_where_they_got_their_value(self) -> None:
+        occ = _occurrence(
+            AxmCause(
+                by_site="src/heap.rs:68:5",
+                pointer="least_tree",
+                pointer_site="src/heap.rs:278:5",
+                by_pointer="tree",
+                by_pointer_site="src/heap.rs:246:5",
+            )
+        )
+        assert occ.describe() == (
+            "line=282,column=23 -- invalid read through `least_tree`, "
+            "which got its value at src/heap.rs:278:5\n"
+            "  invalidated by a write at src/heap.rs:68:5 through `tree`, "
+            "which got its value at src/heap.rs:246:5"
+        )
+
+    def test_each_cause_has_its_own_line(self) -> None:
+        occ = _occurrence(
+            AxmCause(by_site="src/lib.rs:10:5", pointer="q", by_pointer="p"),
+            AxmCause(by_site="src/lib.rs:12:5", pointer="q", by_pointer="r"),
+        )
+        assert occ.describe().splitlines()[1:] == [
+            "  invalidated by a write at src/lib.rs:10:5 through `p`",
+            "  invalidated by a write at src/lib.rs:12:5 through `r`",
+        ]
+
+    def test_a_site_reached_through_two_pointers_names_each(self) -> None:
+        occ = _occurrence(
+            AxmCause(by_site="src/lib.rs:10:5", pointer="q"),
+            AxmCause(by_site="src/lib.rs:10:5", pointer="s"),
+        )
+        assert occ.describe().splitlines() == [
+            "line=282,column=23 -- invalid read",
+            "  through `q`: invalidated by a write at src/lib.rs:10:5",
+            "  through `s`: invalidated by a write at src/lib.rs:10:5",
+        ]
+
+    def test_a_temporary_is_not_named(self) -> None:
+        """The agent cannot find a local called `<temp>`."""
+        occ = _occurrence(AxmCause(by_site="src/lib.rs:10:5", pointer="<temp>"))
+        assert "invalid read through a temporary" in occ.describe()
+
+    def test_causes_beyond_the_listed_ones_are_counted(self) -> None:
+        occ = _occurrence(AxmCause(by_site="src/lib.rs:10:5"), more=2)
+        assert occ.describe().splitlines()[-1] == "  and 2 more causes"
+
+    def test_without_causes_only_the_access_is_described(self) -> None:
+        occ = AxmViolationOccurrence(
+            file=Path("src/lib.rs"), span=Span(line=10, column=5), access="write"
+        )
+        assert occ.describe() == "line=10,column=5 -- invalid write dereference"
 
 
 def test_axm_violation_tool_conforms_to_protocol() -> None:

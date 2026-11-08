@@ -26,7 +26,11 @@ from dr_agent.tools.axm_violation.analyzer import (
     format_report,
     parse_log,
 )
-from dr_agent.tools.axm_violation.discipline import AxmViolationOccurrence
+from dr_agent.tools.axm_violation.discipline import (
+    MAX_CAUSES,
+    AxmCause,
+    AxmViolationOccurrence,
+)
 
 BACKTRACE = (
     "   0: runtime::engine::Engine::read\n"
@@ -244,7 +248,15 @@ class TestBuildReport:
         assert occ.span.line == 26
         assert occ.span.column == 26
         assert occ.access == "write"
-        assert occ.by_site == "src/main.rs:20:5"
+        assert occ.causes == (
+            AxmCause(
+                by_site="src/main.rs:20:5",
+                pointer="q",
+                pointer_site="src/main.rs:4:24",
+                by_pointer="p",
+                by_pointer_site="src/main.rs:20:5",
+            ),
+        )
         assert occ.function == "process"
 
     def test_nested_dict_formats_by_site_with_line_only_or_file_only(self) -> None:
@@ -255,7 +267,7 @@ class TestBuildReport:
         report = build_report([raw_line_only])
         occ = report.occurrences[0]
         assert isinstance(occ, AxmViolationOccurrence)
-        assert occ.by_site == "src/main.rs:5"
+        assert occ.causes[0].by_site == "src/main.rs:5"
 
         raw_file_only = {
             "site": {"file": "src/main.rs", "line": 10, "column": 2},
@@ -264,7 +276,56 @@ class TestBuildReport:
         report = build_report([raw_file_only])
         occ2 = report.occurrences[0]
         assert isinstance(occ2, AxmViolationOccurrence)
-        assert occ2.by_site == "src/main.rs"
+        assert occ2.causes[0].by_site == "src/main.rs"
+
+    def test_an_old_log_with_tag_ids_keeps_the_write(self) -> None:
+        """Ids name nothing: only the invalidating write is a cause."""
+        occ = build_report([record(26, 26)]).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.causes == (AxmCause(by_site="src/main.rs:20:5"),)
+
+
+class TestCauses:
+    def test_a_repeated_cause_is_listed_once(self) -> None:
+        occ = build_report([nested_record(26, 26)] * 5).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert len(occ.causes) == 1
+
+    def test_distinct_causes_of_a_site_are_all_kept(self) -> None:
+        records = [nested_record(26, 26, by_line=20), nested_record(26, 26, by_line=9)]
+        occ = build_report(records).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert [c.by_site for c in occ.causes] == [
+            "src/main.rs:9:5",
+            "src/main.rs:20:5",
+        ]
+
+    def test_causes_are_ordered_by_position_not_as_text(self) -> None:
+        records = [
+            nested_record(26, 26, by_line=100),
+            nested_record(26, 26, by_line=99),
+        ]
+        occ = build_report(records).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert [c.by_site for c in occ.causes] == [
+            "src/main.rs:99:5",
+            "src/main.rs:100:5",
+        ]
+
+    def test_causes_beyond_the_cap_are_counted(self) -> None:
+        records = [
+            nested_record(26, 26, by_line=n) for n in range(10, 10 + MAX_CAUSES + 2)
+        ]
+        occ = build_report(records).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert len(occ.causes) == MAX_CAUSES
+        assert occ.more_causes == 2
+
+    def test_a_record_without_a_cause_adds_none(self) -> None:
+        raw = {"site": {"file": "src/main.rs", "line": 10, "column": 2}}
+        occ = build_report([raw]).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.causes == ()
 
 
 class FakeTool:
@@ -793,8 +854,9 @@ class TestFormatReport:
         formatted = format_report(report)
         assert "AXM Violation Report: 2 occurrence(s) across 1 function(s)" in formatted
         assert "Function: src/main.rs::process (2 occurrence(s)):" in formatted
-        assert "Line 26, Col 26 | access: read" in formatted
-        assert "Line 30, Col 10 | access: write" in formatted
+        assert "Line 26, Col 26: invalid read" in formatted
+        assert "Line 30, Col 10: invalid write" in formatted
+        assert "invalidated by a write at src/main.rs:20:5" in formatted
 
     def test_format_report_filtered_function_with_occurrences(self) -> None:
         records = [
@@ -807,8 +869,8 @@ class TestFormatReport:
             "AXM Violation Report for function `process`: 1 occurrence(s)" in formatted
         )
         assert "Function: src/main.rs::process (1 occurrence(s)):" in formatted
-        assert "Line 26, Col 26 | access: read" in formatted
-        assert "50" not in formatted
+        assert "Line 26, Col 26: invalid read" in formatted
+        assert "Line 50" not in formatted
 
     def test_format_report_filtered_function_clean(self) -> None:
         records = [record(26, 26, access="read")]
