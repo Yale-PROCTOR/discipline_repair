@@ -75,6 +75,19 @@ Some repairs that have worked for code like this, if one fits:
 They are not the only ones; any repair that reaches the goal and keeps behaviour is
 fine.
 
+A clean check and passing tests are necessary, not sufficient: the tests do not
+exercise every path. Aim for the repair a reviewer would accept:
+- The smallest change that removes the overlap where it starts. Prefer reducing two
+  pointers to one, or reordering their uses, to copying data. Copy only when the code
+  needs old values while it overwrites the same memory, and then only what it reads.
+- Correct for every input the function accepts, not only for how its current callers
+  happen to call it.
+- Ownership as before: what was freed is still freed, on every path, including early
+  returns and error paths; what was initialised is still initialised.
+- Existing functions reused rather than inlined or duplicated, and no code left
+  unused that was used before.
+Before finishing, read your whole change once more against these points.
+
 ## Constraints
 
 - Work only inside the workspace named below. Nothing else on the machine is yours

@@ -209,6 +209,14 @@ def test_the_instructions_state_the_goal_and_how_repairs_are_judged() -> None:
     assert "Do not hide a pointer from the analysis" in instructions
 
 
+def test_the_instructions_state_the_quality_bar_beyond_the_check() -> None:
+    instructions = AxmViolationTool(DummyInstrumentation()).instructions
+    assert "necessary, not sufficient" in instructions
+    assert "The smallest change that removes the overlap" in instructions
+    assert "including early\n  returns and error paths" in instructions
+    assert "rather than inlined or duplicated" in instructions
+
+
 def test_axm_violation_tool_scaffolding(tmp_path: Path) -> None:
     tool = AxmViolationTool(DummyInstrumentation())
     tool.scaffold_workspace(tmp_path, repo_root=tmp_path / "repo")
