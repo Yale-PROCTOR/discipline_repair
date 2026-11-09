@@ -38,7 +38,7 @@ def test_antigravity_setup_workspace(tmp_path: Path) -> None:
 
 def test_antigravity_agent_build_command_default_model(tmp_path: Path) -> None:
     agent = AntigravityAgent(binary="agy")
-    prompt_file = tmp_path / ".agent_prompt.md"
+    prompt_file = tmp_path / ".prompts/prompt.md"
     cmd = agent.build_command(tmp_path, prompt_file)
     expected_instruction = (
         "Read and execute all instructions in the prompt file located at "
@@ -65,7 +65,7 @@ def test_antigravity_agent_build_command_custom_model(tmp_path: Path) -> None:
         model="gemini-3.1-pro-high",
         extra_args=["--effort", "high"],
     )
-    prompt_file = tmp_path / ".agent_prompt.md"
+    prompt_file = tmp_path / ".prompts/prompt.md"
     cmd = agent.build_command(tmp_path, prompt_file)
     expected_instruction = (
         "Read and execute all instructions in the prompt file located at "

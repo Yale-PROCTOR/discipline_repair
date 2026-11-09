@@ -4,11 +4,13 @@ import abc
 import logging
 import re
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, override
 
 from dr_agent import command
 from dr_agent.models import AgentMetrics, AgentRun
+from dr_agent.prompts import PROMPT_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +101,8 @@ class BaseAgentBinary(AgentBinary):
         """Write prompt to workspace file, configure environment, and run agent."""
         self.setup_workspace(workspace)
         env = self.get_environment(workspace)
-        prompt_file = workspace / ".agent_prompt.md"
+        prompt_file = workspace / PROMPT_FILE
+        prompt_file.parent.mkdir(exist_ok=True)
         try:
             prompt_file.write_text(prompt, encoding="utf-8")
             cmd = self.build_command(workspace, prompt_file)
@@ -146,6 +149,8 @@ class BaseAgentBinary(AgentBinary):
             )
         finally:
             prompt_file.unlink(missing_ok=True)
+            with suppress(OSError):
+                prompt_file.parent.rmdir()  # unless the loop's files are in it
 
 
 class CliAgentBinary(BaseAgentBinary):

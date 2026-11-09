@@ -6,6 +6,13 @@ from pathlib import Path
 
 from dr_agent.models import GateVerdict, RepairTarget
 
+PROMPTS_DIR = ".prompts"
+"""Where the files of one attempt live in the workspace: the prompt and what it
+points to.  They exist only while the agent runs."""
+
+PROMPT_FILE = f"{PROMPTS_DIR}/prompt.md"
+OCCURRENCES_FILE = f"{PROMPTS_DIR}/occurrences.md"
+
 
 def render_repair_prompt(
     target: RepairTarget,
@@ -17,7 +24,10 @@ def render_repair_prompt(
     previous: GateVerdict | None = None,
 ) -> str:
     """Build the instruction for one repair attempt."""
-    sections = [instructions, _render_target(target, workspace)]
+    sections = [
+        instructions,
+        _render_target(target, workspace, verification_cmd=verification_cmd),
+    ]
 
     if previous is not None and previous.reasons:
         sections.append(_render_feedback(attempt, previous))
@@ -52,7 +62,9 @@ def render_repair_prompt(
     return "\n\n".join(sections)
 
 
-def _render_target(target: RepairTarget, workspace: Path) -> str:
+def _render_target(
+    target: RepairTarget, workspace: Path, *, verification_cmd: str | None
+) -> str:
     lines = [
         "# Target",
         "",
@@ -65,13 +77,34 @@ def _render_target(target: RepairTarget, workspace: Path) -> str:
         involved = sorted({o.function for o in target.occurrences if o.function})
         if involved:
             lines.append("Functions: " + ", ".join(f"`{name}`" for name in involved))
+    count = len(target.occurrences)
     lines.extend(
         [
             "",
-            "Occurrences observed at runtime while the test suite ran:",
-            "",
+            (
+                f"{count} occurrence{'s' if count != 1 else ''} observed at runtime "
+                f"while the test suite ran, listed in `{OCCURRENCES_FILE}`. Read it "
+                "before you start and again as you work: the list is long enough to "
+                "lose track of."
+            ),
         ]
     )
+    if verification_cmd:
+        lines.append(
+            f"It is the list as of the start of this attempt; `{verification_cmd}` "
+            "reports what remains."
+        )
+    return "\n".join(lines)
+
+
+def render_occurrences(target: RepairTarget) -> str:
+    """The occurrences of a target, one per entry, for `OCCURRENCES_FILE`."""
+    lines = [
+        f"# Occurrences in `{target.file}`",
+        "",
+        "Observed at runtime while the test suite ran, before your changes.",
+        "",
+    ]
     for occurrence in target.occurrences:
         detail = f"- {occurrence.describe()}"
         if occurrence.extra:
@@ -80,7 +113,7 @@ def _render_target(target: RepairTarget, workspace: Path) -> str:
             )
             detail += f" ({extras})"
         lines.append(detail)
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"
 
 
 def _render_feedback(attempt: int, previous: GateVerdict) -> str:

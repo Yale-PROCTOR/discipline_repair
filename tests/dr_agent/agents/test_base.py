@@ -49,8 +49,8 @@ def test_base_agent_run_lifecycle(tmp_path: Path) -> None:
     assert run.ok
     assert run.exit_code == 0
     assert "Read: TestPromptLifecycle" in run.stdout
-    # Verify .agent_prompt.md was unlinked after run
-    assert not (tmp_path / ".agent_prompt.md").exists()
+    # Verify .prompts/prompt.md was unlinked after run
+    assert not (tmp_path / ".prompts/prompt.md").exists()
 
     transcript = tmp_path.parent / f"{tmp_path.name}-agent.jsonl"
     streamed = agent.run(

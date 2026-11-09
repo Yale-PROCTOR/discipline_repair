@@ -23,7 +23,12 @@ from dr_agent.models import (
     TestOutcome,
     TestResult,
 )
-from dr_agent.prompts import render_repair_prompt
+from dr_agent.prompts import (
+    OCCURRENCES_FILE,
+    PROMPTS_DIR,
+    render_occurrences,
+    render_repair_prompt,
+)
 from dr_agent.targets import build_targets, select_target
 from dr_agent.testrunner import TestRunner
 from dr_agent.tools.base import DisciplineTool, Occurrence
@@ -211,9 +216,18 @@ def _iterate(
         if artifacts is not None:
             artifacts.write(f"{where}/prompt.md", prompt)
             transcript = artifacts.path(f"{where}/agent.jsonl")
-        agent_run = agent.run(
-            prompt, workspace, config.agent_timeout_s, transcript=transcript
-        )
+        occurrences = render_occurrences(target)
+        if artifacts is not None:
+            artifacts.write(f"{where}/occurrences.md", occurrences)
+        # The prompt points here for the list: it can be too long to inline.
+        (workspace / PROMPTS_DIR).mkdir(exist_ok=True)
+        (workspace / OCCURRENCES_FILE).write_text(occurrences, encoding="utf-8")
+        try:
+            agent_run = agent.run(
+                prompt, workspace, config.agent_timeout_s, transcript=transcript
+            )
+        finally:
+            shutil.rmtree(workspace / PROMPTS_DIR, ignore_errors=True)
         logger.info(
             "[%s] agent %s exited %d after %.0fs",
             tool.name,

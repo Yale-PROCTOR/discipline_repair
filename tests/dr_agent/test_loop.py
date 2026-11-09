@@ -318,14 +318,18 @@ class TestRenamedBackwardMove:
         assert output.read_text() == WALK_BACK
 
     def test_the_prompt_names_the_method(self, walking_back: RunConfig) -> None:
-        agent = FakeAgentBinary()
+        listed: list[str] = []
+
+        def read_list(workspace: Path) -> None:
+            listed.append((workspace / ".prompts" / "occurrences.md").read_text())
+
         run_repair(
             walking_back,
             tools=[PtrOffsetTool(BackwardMoveScan())],
-            agent=agent,
+            agent=FakeAgentBinary(read_list),
             tests=ScriptedTestRunner(PASSING),
         )
-        assert "offset value `-1` via `offset`" in agent.prompts[0]
+        assert "offset value `-1` via `offset`" in listed[0]
 
     def test_a_forward_move_from_a_base_is_accepted(
         self, walking_back: RunConfig
@@ -777,6 +781,29 @@ class TestEvidence:
         assert "Negative pointer offsets" in str(seen["prompt"])
         assert seen["transcript"] == written / "agent.jsonl"
         assert (written / "agent.jsonl").read_text() == "streamed"
+
+    def test_the_occurrences_file_exists_only_while_the_agent_runs(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        seen: list[bool] = []
+        workspaces: list[Path] = []
+
+        def look(workspace: Path) -> None:
+            workspaces.append(workspace)
+            seen.append((workspace / ".prompts" / "occurrences.md").is_file())
+
+        run_repair(
+            config.model_copy(update={"max_attempts_per_target": 1}),
+            tools=make_tools(report(81)),
+            agent=FakeAgentBinary(look),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        assert seen == [True]
+        assert not (workspaces[0] / ".prompts").exists()
+        kept = list((tmp_path / "artifacts").glob("iterations/*/occurrences.md"))
+        assert len(kept) == 1
 
     @pytest.mark.parametrize(("stderr", "kept"), [("boom\n", True), ("", False)])
     def test_agent_stderr_is_kept_when_there_is_any(

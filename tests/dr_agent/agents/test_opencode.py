@@ -26,7 +26,7 @@ def test_opencode_agent_build_command(tmp_path: Path) -> None:
         binary="opencode",
         model="model",
     )
-    prompt_file = tmp_path / ".agent_prompt.md"
+    prompt_file = tmp_path / ".prompts/prompt.md"
     cmd = agent.build_command(tmp_path, prompt_file)
     assert cmd == [
         "opencode",

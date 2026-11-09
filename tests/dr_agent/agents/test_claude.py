@@ -25,7 +25,7 @@ def argv(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 def test_claude_code_agent_build_command_default_model(tmp_path: Path) -> None:
     agent = ClaudeCodeAgent(binary="claude")
-    prompt_file = tmp_path / ".agent_prompt.md"
+    prompt_file = tmp_path / ".prompts/prompt.md"
     cmd = agent.build_command(tmp_path, prompt_file)
     assert cmd == [
         "claude",
@@ -48,7 +48,7 @@ def test_claude_code_agent_build_command_custom_model(tmp_path: Path) -> None:
         model="claude-3-7-sonnet",
         extra_args=["--verbose"],
     )
-    prompt_file = tmp_path / ".agent_prompt.md"
+    prompt_file = tmp_path / ".prompts/prompt.md"
     cmd = agent.build_command(tmp_path, prompt_file)
     assert cmd == [
         "claude",

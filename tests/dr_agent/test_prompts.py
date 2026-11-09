@@ -12,7 +12,7 @@ from dr_agent.models import (
     TestOutcome,
     TestResult,
 )
-from dr_agent.prompts import render_repair_prompt
+from dr_agent.prompts import render_occurrences, render_repair_prompt
 from dr_agent.tools.base import Span
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
@@ -40,8 +40,15 @@ def test_render_prompt_basic(tmp_path: Path) -> None:
     assert "# Custom Tool Instructions" in prompt
     assert f"Workspace: `{tmp_path}`" in prompt
     assert "Function: `cp_block`" in prompt
-    assert "line=494,column=27 -- offset value `-1` (pointer='dst')" in prompt
+    assert "1 occurrence observed at runtime" in prompt
+    assert "`.prompts/occurrences.md`" in prompt
+    assert "line=494" not in prompt
     assert "## Verification Tools:" not in prompt
+    assert "reports what remains" not in prompt
+    assert (
+        "line=494,column=27 -- offset value `-1` (pointer='dst')"
+        in render_occurrences(target)
+    )
 
 
 def test_render_prompt_with_verification_scripts(tmp_path: Path) -> None:
@@ -135,3 +142,20 @@ def test_a_file_target_without_names_lists_none(tmp_path: Path) -> None:
         _file_target(None, None), workspace=tmp_path, attempt=1, instructions=""
     )
     assert "Function" not in prompt
+
+
+def test_the_prompt_stays_short_however_many_occurrences_there_are(
+    tmp_path: Path,
+) -> None:
+    target = _file_target(*["f"] * 500)
+    prompt = render_repair_prompt(
+        target,
+        workspace=tmp_path,
+        attempt=1,
+        instructions="",
+        verification_cmd=".scripts/check.sh",
+    )
+    assert "500 occurrences observed at runtime" in prompt
+    assert "`.scripts/check.sh` reports what remains" in prompt
+    assert len(prompt) < 2000
+    assert render_occurrences(target).count("\n- ") == 500
