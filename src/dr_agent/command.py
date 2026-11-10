@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 _MISSING_EXECUTABLE_EXIT_CODE = 127
 _TIMEOUT_EXIT_CODE = 124
+_OUTPUT_TAIL = 2000
+"""Characters of a failed command's output kept in its warning."""
+
 _ARGV_ELISION = 120
 # How long a timed-out command's group has, after SIGTERM, before it is killed.
 _GRACE_S = 2.0
@@ -69,8 +72,6 @@ def run_command(
     """
     args = tuple(argv)
     started = time.monotonic()
-    logger.debug("running %s (cwd %s)", _describe(args), cwd or Path.cwd())
-
     with ExitStack() as stack:
         stdout = stack.enter_context(
             stdout_path.open("w+", encoding="utf-8", errors="replace")
@@ -101,7 +102,9 @@ def run_command(
         try:
             exit_code = process.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            logger.warning("command timed out after %ss: %s", timeout_s, args)
+            logger.warning(
+                "command timed out after %ss: %s", timeout_s, _describe(args)
+            )
             timed_out = True
             exit_code = _TIMEOUT_EXIT_CODE
             _signal_group(process, signal.SIGTERM)
@@ -120,10 +123,26 @@ def run_command(
             duration_s=time.monotonic() - started,
         )
 
-    logger.debug("%s exited %d in %.1fs", args[0], result.exit_code, result.duration_s)
-    if not result.ok and result.output:
-        logger.debug("%s said:\n%s", args[0], result.output)
+    if not result.ok and not result.timed_out:
+        logger.warning(
+            "command exited %d after %.1fs: %s (cwd %s)%s",
+            result.exit_code,
+            result.duration_s,
+            _describe(args),
+            cwd or Path.cwd(),
+            _tail(result.output),
+        )
     return result
+
+
+def _tail(output: str) -> str:
+    """The end of a failed command's output, for its warning."""
+    output = output.strip()
+    if not output:
+        return ""
+    if len(output) > _OUTPUT_TAIL:
+        output = "..." + output[-_OUTPUT_TAIL:]
+    return "\n" + output
 
 
 def _scratch() -> IO[str]:

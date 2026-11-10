@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from dr_agent.command import run_command
 
@@ -163,3 +166,32 @@ class TestTheProcessGroup:
         result = run_command(python(code), timeout_s=1)
         assert result.timed_out
         assert time.monotonic() - started < 10
+
+
+class TestLogging:
+    """Quiet when a command succeeds; a warning when it does not."""
+
+    def test_a_success_logs_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.DEBUG, logger="dr_agent.command"):
+            assert run_command(python("print('fine')")).ok
+        assert caplog.records == []
+
+    def test_a_failure_warns_with_the_command_and_its_output(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        code = "import sys; print('x' * 5000); sys.exit('boom')"
+        with caplog.at_level(logging.DEBUG, logger="dr_agent.command"):
+            assert not run_command(python(code)).ok
+        [record] = caplog.records
+        assert record.levelno == logging.WARNING
+        message = record.getMessage()
+        assert message.startswith("command exited 1 after ")
+        assert message.endswith("boom")
+        assert "..." in message
+        assert len(message) < 3000
+
+    def test_a_timeout_warns_once(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.DEBUG, logger="dr_agent.command"):
+            run_command(python("import time; time.sleep(10)"), timeout_s=0.2)
+        assert [r.levelno for r in caplog.records] == [logging.WARNING]
+        assert "timed out" in caplog.records[0].getMessage()
