@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 
-from dr_agent.models import GateVerdict, RepairTarget
+from dr_agent.models import GateVerdict, InstrumentationReport, RepairTarget
+from dr_agent.tools.base import Occurrence, normalise_path
 
 PROMPTS_DIR = ".prompts"
 """Where the files of one attempt live in the workspace: the prompt and what it
@@ -12,6 +15,29 @@ points to.  They exist only while the agent runs."""
 
 PROMPT_FILE = f"{PROMPTS_DIR}/prompt.md"
 OCCURRENCES_FILE = f"{PROMPTS_DIR}/occurrences.md"
+PREVIOUS_DIFF_FILE = f"{PROMPTS_DIR}/previous/attempt.diff"
+PREVIOUS_REMAINING_FILE = f"{PROMPTS_DIR}/previous/remaining.md"
+
+
+@dataclass(frozen=True)
+class PreviousAttempt:
+    """A rejected attempt on the same target, as its retry gets it."""
+
+    verdict: GateVerdict
+    patch: str
+    """The attempt's change, as `git diff` against the checkpoint it started from."""
+
+    remaining: InstrumentationReport | None
+    """The sites the check reported after it; None when it could not run."""
+
+    def files(self) -> dict[str, str]:
+        """What the retry finds in the workspace, by path relative to it."""
+        files: dict[str, str] = {}
+        if self.patch:
+            files[PREVIOUS_DIFF_FILE] = self.patch
+        if self.remaining is not None:
+            files[PREVIOUS_REMAINING_FILE] = render_remaining(self.remaining)
+        return files
 
 
 def render_repair_prompt(
@@ -21,7 +47,7 @@ def render_repair_prompt(
     attempt: int,
     instructions: str,
     verification_cmd: str | None = None,
-    previous: GateVerdict | None = None,
+    previous: PreviousAttempt | None = None,
 ) -> str:
     """Build the instruction for one repair attempt."""
     sections = [
@@ -29,7 +55,7 @@ def render_repair_prompt(
         _render_target(target, workspace, verification_cmd=verification_cmd),
     ]
 
-    if previous is not None and previous.reasons:
+    if previous is not None and previous.verdict.reasons:
         sections.append(_render_feedback(attempt, previous))
 
     body = [
@@ -116,16 +142,60 @@ def render_occurrences(target: RepairTarget) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _render_feedback(attempt: int, previous: GateVerdict) -> str:
+def render_remaining(report: InstrumentationReport) -> str:
+    """Every site of a report, by file, for `PREVIOUS_REMAINING_FILE`."""
+    count = len(report.occurrences)
+    lines = [
+        "# Sites left by the previous attempt",
+        "",
+        (
+            f"{count} site{'s' if count != 1 else ''}, in every file, as the check "
+            "reported them after the previous attempt's change."
+        ),
+        "",
+    ]
+
+    def position(occurrence: Occurrence) -> tuple[str, int, int]:
+        span = occurrence.span
+        return normalise_path(occurrence.file), span.line or -1, span.column or -1
+
+    ordered = sorted(report.occurrences, key=position)
+    for file, occurrences in groupby(ordered, key=lambda o: position(o)[0]):
+        lines.append(f"## `{file}`")
+        lines.append("")
+        for occurrence in occurrences:
+            where = f" in `{occurrence.function}`" if occurrence.function else ""
+            lines.append(f"- {occurrence.describe()}{where}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _render_feedback(attempt: int, previous: PreviousAttempt) -> str:
+    verdict = previous.verdict
     lines = [
         f"# Previous attempt (#{attempt - 1}) was rejected",
         "",
-        "It has been rolled back; you are working from the original code again.",
+        "It has been rolled back: you start from the code as it was before it.",
         "",
     ]
-    lines.extend(f"- {reason}" for reason in previous.reasons)
-    if not previous.build.ok and previous.build.output:
+    lines.extend(f"- {reason}" for reason in verdict.reasons)
+    if not verdict.build.ok and verdict.build.output:
         lines.extend(
-            ["", "Build output:", "", "```", previous.build.output[-4000:], "```"]
+            ["", "Build output:", "", "```", verdict.build.output[-4000:], "```"]
         )
+    lines.append("")
+    if previous.patch:
+        lines.append(f"Its change is in `{PREVIOUS_DIFF_FILE}`.")
+        if previous.remaining is not None:
+            lines.append(
+                f"The sites the check reported after it are in "
+                f"`{PREVIOUS_REMAINING_FILE}`."
+            )
+        lines.append(
+            "Read them first. If the change is worth finishing, continue from it "
+            f"(`git apply {PREVIOUS_DIFF_FILE}`); otherwise take another approach. "
+            "Either way, do not end with the same result: it would be rejected again."
+        )
+    else:
+        lines.append("It changed nothing: take another approach.")
     return "\n".join(lines)

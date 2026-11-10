@@ -807,6 +807,41 @@ class TestEvidence:
         assert seen["transcript"] == written / "agent.jsonl"
         assert (written / "agent.jsonl").read_text() == "streamed"
 
+    def test_a_retry_gets_the_rejected_change_and_the_sites_it_left(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        given: list[dict[str, str]] = []
+        sources: list[str] = []
+
+        def attempt(workspace: Path) -> None:
+            previous = workspace / ".prompts" / "previous"
+            given.append(
+                {p.name: p.read_text() for p in sorted(previous.glob("*"))}
+                if previous.is_dir()
+                else {}
+            )
+            source = workspace / "src" / "lib.rs"
+            sources.append(source.read_text())
+            source.write_text(f"// try {len(given)}\n")
+
+        run_repair(
+            config.model_copy(update={"max_attempts_per_target": 2}),
+            tools=make_tools(report(81), report(81, 141), report(81)),
+            agent=FakeAgentBinary(attempt),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        first, second = given
+        assert first == {}
+        assert sorted(second) == ["attempt.diff", "remaining.md"]
+        assert "+// try 1" in second["attempt.diff"]
+        assert "2 sites, in every file" in second["remaining.md"]
+        # The retry starts from the code before the rejected attempt.
+        assert sources == ["// original\n", "// original\n"]
+        kept = sorted((tmp_path / "artifacts").glob("iterations/02-*/previous/*"))
+        assert [path.name for path in kept] == ["attempt.diff", "remaining.md"]
+
     def test_the_occurrences_file_exists_only_while_the_agent_runs(
         self, config: RunConfig, tmp_path: Path
     ) -> None:

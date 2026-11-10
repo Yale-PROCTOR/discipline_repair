@@ -26,6 +26,7 @@ from dr_agent.models import (
 from dr_agent.prompts import (
     OCCURRENCES_FILE,
     PROMPTS_DIR,
+    PreviousAttempt,
     render_occurrences,
     render_repair_prompt,
 )
@@ -173,7 +174,8 @@ def _iterate(
     current = baseline
     iterations: list[IterationRecord] = []
     failures: dict[str, int] = {}
-    last_verdict: dict[str, GateVerdict] = {}
+    # The last rejected attempt per target, handed to its retry.
+    rejected: dict[str, PreviousAttempt] = {}
     abandoned: set[str] = set()
 
     for attempt_count in itertools.count(1):
@@ -207,7 +209,7 @@ def _iterate(
             attempt=attempt,
             instructions=tool.instructions,
             verification_cmd=tool.verification_command(target),
-            previous=last_verdict.get(target.label),
+            previous=rejected.get(target.label),
         )
         # Written before the agent runs, so an attempt cut short by a kill still
         # has its prompt and the transcript streamed so far.
@@ -216,12 +218,17 @@ def _iterate(
         if artifacts is not None:
             artifacts.write(f"{where}/prompt.md", prompt)
             transcript = artifacts.path(f"{where}/agent.jsonl")
-        occurrences = render_occurrences(target)
-        if artifacts is not None:
-            artifacts.write(f"{where}/occurrences.md", occurrences)
-        # The prompt points here for the list: it can be too long to inline.
-        (workspace / PROMPTS_DIR).mkdir(exist_ok=True)
-        (workspace / OCCURRENCES_FILE).write_text(occurrences, encoding="utf-8")
+        # The files the prompt points to: the occurrences, too many to inline, and
+        # on a retry the rejected attempt.  Kept beside the prompt in the artifacts.
+        files = {OCCURRENCES_FILE: render_occurrences(target)}
+        if target.label in rejected:
+            files.update(rejected[target.label].files())
+        for name, content in files.items():
+            (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+            (workspace / name).write_text(content, encoding="utf-8")
+            if artifacts is not None:
+                relative = Path(name).relative_to(PROMPTS_DIR).as_posix()
+                artifacts.write(f"{where}/{relative}", content)
         try:
             agent_run = agent.run(
                 prompt, workspace, config.agent_timeout_s, transcript=transcript
@@ -296,7 +303,7 @@ def _iterate(
                 logger.warning("[%s] %s", tool.name, note)
             current = after
             failures.pop(target.label, None)
-            last_verdict.pop(target.label, None)
+            rejected.pop(target.label, None)
             if checkpoints_enabled:
                 project_ops.checkpoint(workspace, f"repair {target.label}")
             continue
@@ -305,7 +312,9 @@ def _iterate(
         for note in verdict.warnings:
             logger.warning("[%s] %s", tool.name, note)
         failures[target.label] = attempt
-        last_verdict[target.label] = verdict
+        rejected[target.label] = PreviousAttempt(
+            verdict=verdict, patch=patch, remaining=after
+        )
         if checkpoints_enabled:
             project_ops.revert(workspace)
         if attempt >= config.max_attempts_per_target:
