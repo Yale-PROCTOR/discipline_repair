@@ -27,6 +27,14 @@ def evaluate(
 
     `after` is None when the attempt failed before instrumentation could run, which
     is itself grounds for rejection -- an unverifiable attempt is not an accepted one.
+
+    Progress is measured by the number of sites, which must strictly drop: every
+    accepted attempt then brings the run closer to its end, and the delivered code
+    never has more sites than its input.  Sites not in the report before do not
+    reject an attempt that makes progress; they stay in the report and become the
+    next attempt's target.  They are compared by key, which a repair can change
+    without fixing the site (moving its code into a new function), so the count
+    decides and the keys are only reported.
     """
     reasons: list[str] = []
     notes: list[str] = list(warnings)
@@ -52,13 +60,17 @@ def evaluate(
         introduced = tuple(sorted(after_keys - before_keys))
         concealed = added_concealment(before, after)
 
-        if introduced:
+        count_before, count_after = len(before.occurrences), len(after.occurrences)
+        if count_after >= count_before:
             reasons.append(
-                f"{len(introduced)} new occurrence(s) introduced: "
-                f"{', '.join(introduced)}"
+                f"the number of sites did not drop: {count_before} before, "
+                f"{count_after} after"
             )
-        if not resolved:
-            reasons.append("no occurrences resolved")
+        if introduced:
+            notes.append(
+                f"{len(introduced)} site(s) not in the report before (new, or "
+                f"moved by the repair): {', '.join(introduced)}"
+            )
         if concealed:
             reasons.append(
                 f"{len(concealed)} site(s) now hidden from the analysis, which "

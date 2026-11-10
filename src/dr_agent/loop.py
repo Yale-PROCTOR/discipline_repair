@@ -287,10 +287,13 @@ def _iterate(
 
         if verdict.accepted and after is not None:
             logger.info(
-                "[%s] accepted: %d occurrence(s) resolved",
+                "[%s] accepted: %d occurrence(s) before, %d after",
                 tool.name,
-                len(verdict.resolved),
+                len(current.occurrences),
+                len(after.occurrences),
             )
+            for note in verdict.warnings:
+                logger.warning("[%s] %s", tool.name, note)
             current = after
             failures.pop(target.label, None)
             last_verdict.pop(target.label, None)

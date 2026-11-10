@@ -51,6 +51,26 @@ class TestAcceptance:
         )
         assert verdict.accepted
 
+    def test_net_progress_with_a_new_site_is_accepted_with_a_warning(self) -> None:
+        """Fewer sites is progress even when one is new: it stays in the report and
+        becomes the next attempt's target, instead of the whole repair being thrown
+        away."""
+        verdict = evaluate(
+            before=report(81, 141, 494),
+            after=report(494, 999),
+            build=OK_BUILD,
+            tests=PASSING,
+        )
+        assert verdict.accepted
+        assert verdict.introduced == ("src/lib.rs@start=999",)
+        assert len(verdict.resolved) == 2
+        assert verdict.warnings == (
+            (
+                "1 site(s) not in the report before (new, or moved by the repair): "
+                "src/lib.rs@start=999"
+            ),
+        )
+
 
 class TestRejection:
     def test_failed_build_is_rejected(self) -> None:
@@ -72,23 +92,32 @@ class TestRejection:
             before=report(81), after=report(81), build=OK_BUILD, tests=PASSING
         )
         assert not verdict.accepted
-        assert "no occurrences resolved" in verdict.reasons
+        assert verdict.reasons == (
+            "the number of sites did not drop: 1 before, 1 after",
+        )
 
-    def test_new_occurrence_is_rejected_even_though_the_set_shrank(self) -> None:
-        """Net progress is not enough: a repair must not create new sites.
-
-        Two resolved and one introduced still leaves the code with a negative
-        offset the baseline never had.
-        """
+    def test_trading_sites_one_for_one_is_rejected(self) -> None:
+        """Resolving one site and introducing another is not progress."""
         verdict = evaluate(
-            before=report(81, 141, 494),
-            after=report(494, 999),
+            before=report(81, 141),
+            after=report(141, 999),
             build=OK_BUILD,
             tests=PASSING,
         )
         assert not verdict.accepted
-        assert verdict.introduced == ("src/lib.rs@start=999",)
-        assert len(verdict.resolved) == 2
+        assert "the number of sites did not drop: 2 before, 2 after" in verdict.reasons
+
+    def test_more_sites_than_before_is_rejected(self) -> None:
+        """Resolving some sites does not excuse leaving more than there were."""
+        verdict = evaluate(
+            before=report(81, 141),
+            after=report(141, 997, 998, 999),
+            build=OK_BUILD,
+            tests=PASSING,
+        )
+        assert not verdict.accepted
+        assert len(verdict.resolved) == 1
+        assert "the number of sites did not drop: 2 before, 4 after" in verdict.reasons
 
     def test_missing_post_report_is_rejected(self) -> None:
         """An attempt we could not verify is not an accepted attempt."""

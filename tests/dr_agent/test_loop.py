@@ -187,6 +187,31 @@ class TestConvergence:
         assert result.repaired_all
         assert len(result.iterations) == 2
 
+    def test_net_progress_is_kept_and_its_new_site_targeted_next(
+        self, config: RunConfig
+    ) -> None:
+        """Two sites resolved and one introduced elsewhere: the repair is kept, not
+        rolled back, and the new site is the next attempt's target."""
+        introduced = InstrumentationReport(
+            occurrences=(
+                Occurrence.model_validate(
+                    {"file": "src/new.rs", "span": 7, "function": "helper"}
+                ),
+            )
+        )
+        result = run_repair(
+            config,
+            tools=make_tools(report(81, 141), introduced, report()),
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.repaired_all
+        first, second = (record.verdict for record in result.iterations)
+        assert first is not None and first.accepted
+        assert first.introduced == ("src/new.rs@fn=helper",)
+        assert second is not None and second.accepted
+        assert result.iterations[1].target.label == "src/new.rs::<file>"
+
     def test_multiple_tools_run_sequentially(self, config: RunConfig) -> None:
         """Sequential multi-tool execution: Tool 1 repairs, then Tool 2 repairs."""
         tool1 = PtrOffsetTool(ReplayInstrumentation([report(81), report()]))
@@ -250,7 +275,7 @@ class TestRejection:
         )
         assert len(agent.prompts) == 2
         assert "rejected" in agent.prompts[1]
-        assert "no occurrences resolved" in agent.prompts[1]
+        assert "the number of sites did not drop" in agent.prompts[1]
 
 
 class BackwardMoveScan(Instrumentation):
@@ -312,7 +337,7 @@ class TestRenamedBackwardMove:
         verdict = result.iterations[0].verdict
         assert verdict is not None and not verdict.accepted
         assert verdict.resolved == ()
-        assert "no occurrences resolved" in verdict.reasons
+        assert "the number of sites did not drop: 1 before, 1 after" in verdict.reasons
         assert result.unrepaired == ("src/lib.rs::<file>",)
         output = walking_back.output / "src" / "lib.rs"
         assert output.read_text() == WALK_BACK
