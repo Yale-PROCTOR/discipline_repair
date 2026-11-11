@@ -7,7 +7,14 @@ from pathlib import Path
 
 from dr_agent.models import GateVerdict, InstrumentationReport, RepairTarget
 from dr_agent.tools.base import CHECK_SITES_FILE, PROMPTS_DIR, SITES_FILE
-from dr_agent.tools.sites import render, site_document
+from dr_agent.tools.sites import (
+    Progress,
+    Snapshot,
+    compare,
+    render,
+    site_document,
+    summary,
+)
 
 PROMPT_FILE = f"{PROMPTS_DIR}/prompt.md"
 PREVIOUS_DIFF_FILE = f"{PROMPTS_DIR}/previous/attempt.diff"
@@ -24,6 +31,16 @@ class PreviousAttempt:
 
     remaining: InstrumentationReport | None
     """The sites the check reported after it; None when it could not run."""
+
+    start: InstrumentationReport | None = None
+    """The sites at its start, which the gate compared `remaining` with."""
+
+    @property
+    def progress(self) -> Progress | None:
+        """The gate's comparison, when both sides are known."""
+        if self.start is None or self.remaining is None:
+            return None
+        return compare(Snapshot.of(self.start), Snapshot.of(self.remaining))
 
     def files(self) -> dict[str, str]:
         """What the retry finds in the workspace, by path relative to it."""
@@ -155,20 +172,26 @@ def _render_feedback(attempt: int, previous: PreviousAttempt) -> str:
         f"# Previous attempt (#{attempt - 1}) was rejected",
         "",
         "It has been rolled back: you start from the code as it was before it.",
-        "",
     ]
-    lines.extend(f"- {reason}" for reason in verdict.reasons)
+    progress = previous.progress
+    # What the sites tell is in the check's summary below, in the check's words.
+    told = set(progress.reasons()) if progress is not None else set()
+    reasons = [reason for reason in verdict.reasons if reason not in told]
+    if reasons:
+        lines.append("")
+        lines.extend(f"- {reason}" for reason in reasons)
     if not verdict.build.ok and verdict.build.output:
         lines.extend(
             ["", "Build output:", "", "```", verdict.build.output[-4000:], "```"]
         )
+    if progress is not None:
+        after = summary(progress.after, progress, since="the start of that attempt")
+        lines.extend(["", "What the check reported after it:", "", "```", after, "```"])
     lines.append("")
     if previous.patch:
         lines.append(f"Its change is in `{PREVIOUS_DIFF_FILE}`.")
         if previous.remaining is not None:
-            lines.append(
-                f"The sites the check reported after it are in `{PREVIOUS_SITES_FILE}`."
-            )
+            lines.append(f"Every site after it is in `{PREVIOUS_SITES_FILE}`.")
         lines.append(
             "Read them first. If the change is worth finishing, continue from it "
             f"(`git apply {PREVIOUS_DIFF_FILE}`); otherwise take another approach. "

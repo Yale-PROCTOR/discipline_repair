@@ -314,7 +314,7 @@ def _iterate(
             logger.warning("[%s] %s", tool.name, note)
         failures[target.label] = attempt
         rejected[target.label] = PreviousAttempt(
-            verdict=verdict, patch=patch, remaining=after
+            verdict=verdict, patch=patch, remaining=after, start=current
         )
         if checkpoints_enabled:
             project_ops.revert(workspace)

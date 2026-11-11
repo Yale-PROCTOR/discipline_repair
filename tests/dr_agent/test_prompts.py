@@ -274,3 +274,62 @@ def test_the_site_list_covers_the_whole_project_and_names_the_target(
         "src/lib.rs:10:1",
         "src/other.rs:3:5",
     ]
+
+
+def test_a_retry_gets_the_check_summary_of_the_rejected_attempt(
+    tmp_path: Path,
+) -> None:
+    """The site reasons are in the summary, in the check's words; the others stay."""
+    start = InstrumentationReport(
+        occurrences=(_site("src/lib.rs", 3, "f"), _site("src/lib.rs", 4, "f"))
+    )
+    after = InstrumentationReport(occurrences=(_site("src/lib.rs", 3, "f"),))
+    verdict = REJECTED.model_copy(
+        update={
+            "reasons": ("tests failed: 1 vector failed",),
+            "tests": TestResult(outcome=TestOutcome.FAILED, failures_count=1),
+        }
+    )
+    target = _file_target("f")
+    prompt = render_repair_prompt(
+        target,
+        report=_whole(target),
+        workspace=tmp_path,
+        attempt=2,
+        instructions="",
+        previous=PreviousAttempt(
+            verdict=verdict, patch="diff\n", remaining=after, start=start
+        ),
+    )
+    assert "- tests failed: 1 vector failed" in prompt
+    assert (
+        "What the check reported after it:\n\n```\n"
+        "1 site, 2 at the start of that attempt: fewer, as the gate requires.\n```"
+    ) in prompt
+
+
+def test_a_site_reason_is_given_once(tmp_path: Path) -> None:
+    same = InstrumentationReport(occurrences=(_site("src/lib.rs", 3, "f"),))
+    target = _file_target("f")
+    prompt = render_repair_prompt(
+        target,
+        report=_whole(target),
+        workspace=tmp_path,
+        attempt=2,
+        instructions="",
+        previous=PreviousAttempt(
+            verdict=REJECTED.model_copy(
+                update={
+                    "reasons": ("the number of sites did not drop: 1 before, 1 after",)
+                }
+            ),
+            patch="diff\n",
+            remaining=same,
+            start=same,
+        ),
+    )
+    assert "the number of sites did not drop" not in prompt
+    assert (
+        "1 site, 1 at the start of that attempt: the gate requires fewer than 1."
+        in prompt
+    )

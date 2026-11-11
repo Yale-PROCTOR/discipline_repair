@@ -276,7 +276,11 @@ class TestRejection:
         )
         assert len(agent.prompts) == 2
         assert "rejected" in agent.prompts[1]
-        assert "the number of sites did not drop" in agent.prompts[1]
+        # In the check's words, as the agent's own check would have said it.
+        assert (
+            "1 site, 1 at the start of that attempt: the gate requires fewer than 1."
+            in agent.prompts[1]
+        )
 
 
 class BackwardMoveScan(Instrumentation):
