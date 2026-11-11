@@ -8,6 +8,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO, override
 
+from pydantic import ValidationError
+
 from dr_agent.models import ConcealedSite, InstrumentationReport
 from dr_agent.tools.base import Instrumentation, Occurrence
 
@@ -23,12 +25,17 @@ class InstrumentationError(RuntimeError):
     """The instrumentation tool could not be run or its output made no sense."""
 
 
-def parse_report(payload: Any) -> InstrumentationReport:
+def parse_report(
+    payload: Any, occurrence: type[Occurrence] = Occurrence
+) -> InstrumentationReport:
     """Build a report from decoded JSON.
 
     Accepts either a bare list of occurrences or an object containing one.  When
     the containing key is not the expected `occurrences`, the first list-valued
-    entry is used, so a rename upstream does not break us outright.
+    entry is used, so a rename upstream does not break us outright.  Each entry is
+    read as `occurrence`, the tool's own class, so what only it knows (an AXM
+    site's causes) survives a replay; an entry it rejects is kept as a plain
+    `Occurrence`.
     """
     raw: dict[str, Any] | None = None
     entries: Any
@@ -53,7 +60,7 @@ def parse_report(payload: Any) -> InstrumentationReport:
 
     concealed = raw.get("concealed") if raw is not None else None
     return InstrumentationReport(
-        occurrences=tuple(Occurrence.model_validate(entry) for entry in entries),
+        occurrences=tuple(_occurrence(entry, occurrence) for entry in entries),
         concealed=tuple(
             ConcealedSite.model_validate(site)
             for site in (concealed if isinstance(concealed, list) else ())
@@ -89,9 +96,21 @@ def open_log(path: Path) -> TextIO:
     return path.open(encoding="utf-8", errors="replace")
 
 
-def load_report(path: Path) -> InstrumentationReport:
+def _occurrence(entry: Any, kind: type[Occurrence]) -> Occurrence:
+    if kind is Occurrence:
+        return Occurrence.model_validate(entry)
+    try:
+        return kind.model_validate(entry)
+    except ValidationError as exc:
+        logger.warning("not a %s, kept as a plain site: %s", kind.__name__, exc)
+        return Occurrence.model_validate(entry)
+
+
+def load_report(
+    path: Path, occurrence: type[Occurrence] = Occurrence
+) -> InstrumentationReport:
     """Read a report from a JSON file."""
-    return parse_report(json.loads(path.read_text()))
+    return parse_report(json.loads(path.read_text()), occurrence)
 
 
 class ReplayInstrumentation(Instrumentation):
@@ -111,8 +130,11 @@ class ReplayInstrumentation(Instrumentation):
         self._calls = 0
 
     @classmethod
-    def from_files(cls, paths: Sequence[Path]) -> ReplayInstrumentation:
-        return cls([load_report(path) for path in paths])
+    def from_files(
+        cls, paths: Sequence[Path], occurrence: type[Occurrence] = Occurrence
+    ) -> ReplayInstrumentation:
+        """`occurrence` is the class of the tool the reports are from."""
+        return cls([load_report(path, occurrence) for path in paths])
 
     @property
     def calls(self) -> int:

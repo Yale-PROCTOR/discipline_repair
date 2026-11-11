@@ -26,10 +26,13 @@ from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
 from dr_agent.testrunner import NullTestRunner, TestinfraRunner, TestRunner
 from dr_agent.tools.axm_violation.analyzer import AxmViolationAnalyzer
-from dr_agent.tools.axm_violation.discipline import AxmViolationTool
+from dr_agent.tools.axm_violation.discipline import (
+    AxmViolationOccurrence,
+    AxmViolationTool,
+)
 from dr_agent.tools.base import DisciplineTool, Instrumentation
 from dr_agent.tools.ptr_offset.analyzer import PtrOffsetAnalyzer
-from dr_agent.tools.ptr_offset.discipline import PtrOffsetTool
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence, PtrOffsetTool
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +137,9 @@ def active_tools_for(
         instrumentation: Instrumentation
         if tool_name == "ptr-offset":
             if config.replay:
-                instrumentation = ReplayInstrumentation.from_files(config.replay)
+                instrumentation = ReplayInstrumentation.from_files(
+                    config.replay, PtrOffsetOccurrence
+                )
             else:
                 art_dir = artifacts.path(f"instrument/{tool_name}")
                 instrumentation = PtrOffsetAnalyzer(
@@ -149,7 +154,9 @@ def active_tools_for(
             tools.append(PtrOffsetTool(instrumentation, debuginfo=config.debuginfo))
         elif tool_name == "axm-violation":
             if config.replay:
-                instrumentation = ReplayInstrumentation.from_files(config.replay)
+                instrumentation = ReplayInstrumentation.from_files(
+                    config.replay, AxmViolationOccurrence
+                )
             else:
                 art_dir = artifacts.path(f"instrument/{tool_name}")
                 instrumentation = AxmViolationAnalyzer(

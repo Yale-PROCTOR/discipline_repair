@@ -14,7 +14,9 @@ from dr_agent.instrument import (
     parse_report,
 )
 from dr_agent.models import InstrumentationReport
-from dr_agent.tools.base import Occurrence
+from dr_agent.tools.axm_violation.discipline import AxmCause, AxmViolationOccurrence
+from dr_agent.tools.base import Occurrence, Span
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
 ENTRY = {"file": "src/lib.rs", "span": 81, "value": -558}
 
@@ -53,6 +55,27 @@ class TestParsing:
     def test_unsupported_payload_is_an_error(self) -> None:
         with pytest.raises(InstrumentationError, match="unsupported"):
             parse_report("not a report")
+
+    def test_a_replayed_axm_site_keeps_its_causes(self) -> None:
+        """A replayed run indexes and summarises causes as a live one does."""
+        site = AxmViolationOccurrence(
+            file=Path("src/a.rs"),
+            span=Span(line=3, column=9),
+            causes=(AxmCause(by_site="src/a.rs:1:5"),),
+            cause_keys=("write at src/a.rs:1:5",),
+        )
+        written = InstrumentationReport(occurrences=(site,)).model_dump_json()
+        (replayed,) = parse_report(
+            json.loads(written), AxmViolationOccurrence
+        ).occurrences
+        assert replayed == site
+        assert replayed.causes_of() == ("write at src/a.rs:1:5",)
+
+    def test_an_entry_the_tool_rejects_is_kept_plain(self) -> None:
+        """ptr-offset requires a value; a report without one still loads."""
+        entry = {"file": "src/lib.rs", "span": 81}
+        (site,) = parse_report([entry], PtrOffsetOccurrence).occurrences
+        assert type(site) is Occurrence
 
     def test_load_from_file(self, tmp_path: Path) -> None:
         path = tmp_path / "report.json"
