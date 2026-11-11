@@ -83,6 +83,9 @@ Some repairs that have worked for code like this, if one fits:
   keeping a pointer per part or per role.
 - End the use of one pointer before the other is written through: finish the writes
   first, or take the pointer again afterwards.
+- Where copies of one pointer are stored in several places, write through the copy
+  that later accesses read, reached through where it is stored, rather than through
+  another copy.
 - Change what is borrowed: point to the whole object rather than one field to reach
   the others; turn consecutive fields used as an array into an array.
 They are not the only ones; any repair that reaches the goal and keeps behaviour is
@@ -95,6 +98,8 @@ exercise every path. Aim for the repair a reviewer would accept:
   needs old values while it overwrites the same memory, and then only what it reads.
 - Correct for every input the function accepts, not only for how its current callers
   happen to call it.
+- The same cost: what took constant time still does. Do not replace something the
+  code keeps (a pointer to an end, a count) with a walk or search that recomputes it.
 - Ownership as before: what was freed is still freed, on every path, including early
   returns and error paths; what was initialised is still initialised.
 - Existing functions reused rather than inlined or duplicated, and no code left
