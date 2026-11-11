@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, override
 
-from dr_agent.models import InstrumentationReport
+from dr_agent.models import InstrumentationReport, RepairTarget
 from dr_agent.tools.base import (
     CHECK_LOG_FILE,
     CHECK_SITES_FILE,
@@ -165,3 +165,31 @@ def test_the_check_script_compares_against_the_start_and_keeps_the_rest() -> Non
     assert f'--sites "$PROJECT_DIR/{CHECK_SITES_FILE}"' in script
     assert f'--log-file "$PROJECT_DIR/{CHECK_LOG_FILE}"' in script
     assert "--function" not in script
+
+
+def test_a_tool_has_no_targets_or_guidance_of_its_own_by_default() -> None:
+    """Every site is then grouped by file or function, with no extra text."""
+
+    class Plain(DisciplineTool):
+        name = "plain"
+        instructions = ""
+
+        @override
+        def report(self, project: Path) -> InstrumentationReport:
+            return InstrumentationReport()
+
+        @override
+        def scaffold_workspace(
+            self, workspace: Path, *, repo_root: Path | None = None
+        ) -> None:
+            pass
+
+        @override
+        def verification_command(self, target: object) -> str | None:
+            return None
+
+    site = Occurrence(file=Path("src/a.rs"), span=Span(line=1, column=1))
+    report = InstrumentationReport(occurrences=(site,))
+    target = RepairTarget(file=Path("src/a.rs"), function=None, occurrences=(site,))
+    assert Plain().targets(report, scope="cause") == ()
+    assert Plain().target_guidance(target) == ""

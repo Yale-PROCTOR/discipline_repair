@@ -136,7 +136,7 @@ class Snapshot:
 def _concealed(entry: Any) -> ConcealedSite | None:
     if not isinstance(entry, Mapping):
         return None
-    file, line, column = _split_location(str(entry.get("site", "")))
+    file, line, column = split_location(str(entry.get("site", "")))
     if line is None or column is None:
         return None
     return ConcealedSite(
@@ -144,7 +144,7 @@ def _concealed(entry: Any) -> ConcealedSite | None:
     )
 
 
-def _split_location(location: str) -> tuple[str, int | None, int | None]:
+def split_location(location: str) -> tuple[str, int | None, int | None]:
     """`file:line:column` into its parts."""
     file, numbers = location, []
     for _ in range(2):

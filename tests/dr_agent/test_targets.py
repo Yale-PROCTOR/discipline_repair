@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dr_agent.models import InstrumentationReport
+from pathlib import Path
+
+from dr_agent.models import InstrumentationReport, RepairTarget
 from dr_agent.targets import build_targets, group_occurrences, select_target
 from dr_agent.tools.base import Occurrence
 
@@ -137,3 +139,23 @@ class TestSelection:
 
     def test_none_for_an_empty_report(self) -> None:
         assert select_target(build_targets(InstrumentationReport())) is None
+
+
+class TestToolTargets:
+    """A tool's own targets come first; the sites they leave out are grouped."""
+
+    def test_own_targets_first_and_the_rest_by_file_for_another_scope(self) -> None:
+        a, b, c = (occurrence(span=n, function=f"f{n}") for n in (1, 2, 3))
+        report = InstrumentationReport(occurrences=(a, b, c))
+        own = RepairTarget(
+            file=Path("src/lib.rs"), function=None, occurrences=(a,), causes=("x",)
+        )
+        targets = build_targets(report, scope="cause", own=(own,))
+        assert targets[0] is own
+        assert [t.label for t in targets[1:]] == ["src/lib.rs::<file>"]
+        assert targets[1].occurrences == (b, c)
+
+    def test_without_own_targets_the_cause_scope_groups_by_file(self) -> None:
+        report = InstrumentationReport(occurrences=(occurrence(function="f"),))
+        (target,) = build_targets(report, scope="cause")
+        assert target.label == "src/lib.rs::<file>"

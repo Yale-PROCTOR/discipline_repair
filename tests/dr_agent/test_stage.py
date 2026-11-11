@@ -439,7 +439,7 @@ class TestConfigTable:
                 "ptr_offset_analyzer_root": str(envelope.root / "ptr_root"),
                 "testinfra_root": str(envelope.root / "testinfra_root"),
                 "keep_instrument_workspaces": True,
-                "group_by": "function",
+                "ptr_offset_group_by": "function",
                 "debuginfo": True,
                 "replay": envelope.reports(CLEAN),
             }
@@ -456,7 +456,7 @@ class TestConfigTable:
             envelope.root / "testinfra_root"
         )
         assert recorded_config["keep_instrument_workspaces"] is True
-        assert recorded_config["group_by"] == "function"
+        assert recorded_config["ptr_offset_group_by"] == "function"
         assert recorded_config["debuginfo"] is True
 
 

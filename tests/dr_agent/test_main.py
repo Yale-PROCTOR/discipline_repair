@@ -167,7 +167,7 @@ class TestExitCode:
         assert run.invoke(CLEAN, extra=["--max-attempts", "0"]) == 1
 
     def test_function_targets_without_debug_info_are_refused(self, run: Run) -> None:
-        extra = ["--group-by", "function", "--no-debuginfo"]
+        extra = ["--ptr-offset-group-by", "function", "--no-debuginfo"]
         assert run.invoke(CLEAN, extra=extra) == 1
 
 
@@ -246,12 +246,15 @@ def test_build_cli_config(tmp_path: Path) -> None:
             "test-model",
             "--max-attempts",
             "3",
-            "--group-by",
+            "--ptr-offset-group-by",
             "function",
+            "--axm-group-by",
+            "file",
         ]
     )
     config = build_cli_config(args)
-    assert config.group_by == "function"
+    assert config.ptr_offset_group_by == "function"
+    assert config.axm_group_by == "file"
     assert config.debuginfo is True
     assert (
         build_cli_config(
@@ -295,10 +298,12 @@ class TestDefaults:
         assert default != "fake"
         assert default == "opencode"
 
-    def test_attempts_cover_a_file_by_default(self) -> None:
+    def test_each_tool_has_its_own_scope_by_default(self) -> None:
         from dr_agent.main import build_parser
 
-        assert build_parser().get_default("group_by") == "file"
+        parser = build_parser()
+        assert parser.get_default("ptr_offset_group_by") == "file"
+        assert parser.get_default("axm_group_by") == "cause"
 
 
 def test_the_cli_takes_test_vectors(tmp_path: Path) -> None:

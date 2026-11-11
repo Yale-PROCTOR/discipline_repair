@@ -71,12 +71,6 @@ class RunConfig(BaseModel):
     what decides whether the stage can name one.
     """
 
-    group_by: TargetScope = "file"
-    """Scope of one repair attempt: every occurrence in a file, or per function.
-
-    File level hands the agent the surrounding code, call sites included.
-    """
-
     max_attempts_per_target: int = Field(default=2, ge=1)
     """Maximum consecutive failures tolerated on one target before it is abandoned."""
 
@@ -87,6 +81,17 @@ class RunConfig(BaseModel):
     """One run of the test oracle: the whole suite."""
     test_vector_timeout_s: float = Field(default=30.0, gt=0)
     """One test vector in a run of the test oracle."""
+
+    ptr_offset_group_by: TargetScope = "file"
+    """Scope of one ptr-offset attempt: every site in a file, or per function.  It
+    records no causes, so "cause" groups by file.
+
+    File level hands the agent the surrounding code, call sites included.
+    """
+
+    axm_group_by: TargetScope = "cause"
+    """Scope of one axm-violation attempt: the sites of one cause (the sites with no
+    located cause by file), every site in a file, or per function."""
 
     ptr_offset_analyzer_timeout_s: float = Field(default=900.0, gt=0)
     """Each command of a ptr-offset pass: the rewriting build, then the run."""
@@ -136,11 +141,12 @@ class RunConfig(BaseModel):
 
     @model_validator(mode="after")
     def _functions_need_debuginfo(self) -> RunConfig:
-        if self.group_by == "function" and not self.debuginfo:
-            raise ValueError(
-                "group_by 'function' needs debuginfo: without it no function is "
-                "recovered and every target would be file level"
-            )
+        for field in ("ptr_offset_group_by", "axm_group_by"):
+            if getattr(self, field) == "function" and not self.debuginfo:
+                raise ValueError(
+                    f"{field} 'function' needs debuginfo: without it no function is "
+                    "recovered and every target would be file level"
+                )
         return self
 
     @classmethod

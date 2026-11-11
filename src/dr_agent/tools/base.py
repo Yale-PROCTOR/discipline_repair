@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if TYPE_CHECKING:
-    from dr_agent.models import InstrumentationReport
+    from dr_agent.models import InstrumentationReport, RepairTarget, TargetScope
 
 
 class Instrumentation(abc.ABC):
@@ -177,6 +177,9 @@ class DisciplineTool(abc.ABC):
     name: str
     instructions: str
 
+    scope: TargetScope = "file"
+    """What one attempt covers; a tool takes it from its own `RunConfig` field."""
+
     workspace_files: tuple[str, ...] = ()
     """Paths, relative to the workspace, that `scaffold_workspace` installs for the
     agent.  The agent may not change them; `teardown_workspace` removes them."""
@@ -199,3 +202,19 @@ class DisciplineTool(abc.ABC):
     @abc.abstractmethod
     def verification_command(self, target: Any) -> str | None:
         """Command to recommend to the LLM agent for self-verification."""
+
+    def targets(
+        self, report: InstrumentationReport, *, scope: TargetScope
+    ) -> tuple[RepairTarget, ...]:
+        """The tool's own targets for `scope`, in the order to attempt them.
+
+        They need not cover every site: the sites they leave out are grouped by
+        file or function after them.  None by default, so every site is.
+        """
+        del report, scope
+        return ()
+
+    def target_guidance(self, target: RepairTarget) -> str:
+        """What the tool tells the agent about working on `target`, if anything."""
+        del target
+        return ""

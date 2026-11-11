@@ -13,7 +13,7 @@ from dr_agent.tools.base import (
 )
 
 if TYPE_CHECKING:
-    from dr_agent.models import InstrumentationReport
+    from dr_agent.models import InstrumentationReport, TargetScope
 
 _PTR_OFFSET_INSTRUCTIONS = """\
 # Negative pointer offsets
@@ -90,10 +90,15 @@ class PtrOffsetTool(DisciplineTool):
     workspace_files = (_CHECK_SCRIPT,)
 
     def __init__(
-        self, instrumentation: Instrumentation, *, debuginfo: bool = True
+        self,
+        instrumentation: Instrumentation,
+        *,
+        debuginfo: bool = True,
+        scope: TargetScope = "file",
     ) -> None:
         self.instrumentation = instrumentation
         self.debuginfo = debuginfo
+        self.scope = scope
         """Whether the agent's check script builds with debug info, as the gate does."""
 
     @override

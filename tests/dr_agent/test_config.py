@@ -16,7 +16,8 @@ def test_run_config_defaults(tmp_path: Path) -> None:
     assert config.agent == "opencode"
     assert config.model is None
     assert config.max_attempts_per_target == 2
-    assert config.group_by == "file"
+    assert config.ptr_offset_group_by == "file"
+    assert config.axm_group_by == "cause"
     assert config.debuginfo is True
     assert set(config.tools) <= {"ptr-offset", "axm-violation"}
     assert config.test_runner == "testinfra"
@@ -103,7 +104,7 @@ def test_run_config_validates_group_by(tmp_path: Path) -> None:
             {
                 "rust_project": tmp_path / "in",
                 "output": tmp_path / "out",
-                "group_by": "module",
+                "axm_group_by": "module",
             }
         )
 
@@ -114,7 +115,7 @@ def test_function_targets_need_debug_info(tmp_path: Path) -> None:
         RunConfig(
             rust_project=tmp_path / "in",
             output=tmp_path / "out",
-            group_by="function",
+            axm_group_by="function",
             debuginfo=False,
         )
 

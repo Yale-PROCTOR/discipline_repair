@@ -54,10 +54,22 @@ def group_occurrences(
 
 
 def build_targets(
-    report: InstrumentationReport, *, scope: TargetScope = "function"
+    report: InstrumentationReport,
+    *,
+    scope: TargetScope = "function",
+    own: Iterable[RepairTarget] = (),
 ) -> tuple[RepairTarget, ...]:
-    """Derive the repair targets implied by an instrumentation report."""
-    return group_occurrences(report.occurrences, scope=scope)
+    """Derive the repair targets implied by an instrumentation report.
+
+    `own` are the tool's targets for `scope` (`DisciplineTool.targets`), first;
+    the sites they leave out are grouped by function, or by file for any other
+    scope.
+    """
+    own = tuple(own)
+    covered = {site.key() for target in own for site in target.occurrences}
+    rest = [site for site in report.occurrences if site.key() not in covered]
+    fallback: TargetScope = "function" if scope == "function" else "file"
+    return (*own, *group_occurrences(rest, scope=fallback))
 
 
 def select_target(

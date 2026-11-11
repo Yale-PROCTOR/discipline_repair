@@ -10,8 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny
 
 from dr_agent.tools.base import Occurrence, normalise_path
 
-TargetScope = Literal["file", "function"]
-"""What one repair attempt covers: a whole file, or one enclosing function."""
+TargetScope = Literal["file", "function", "cause"]
+"""What one repair attempt covers: a whole file, one enclosing function, or, for a
+tool that records causes, the sites of one cause (the rest by file)."""
 
 
 class ConcealedSite(BaseModel):
@@ -87,21 +88,39 @@ class InstrumentationReport(BaseModel):
 class RepairTarget(BaseModel):
     """A scope handed to the agent in a single invocation.
 
-    Either a whole file (`function` is None) or one enclosing function, as the
-    run's `group_by` asks.  Occurrences whose function was not recovered form a
-    file-level target either way.
+    A whole file (`function` is None), one enclosing function, or the sites of
+    some causes (`causes`), as the tool's scope asks.  Occurrences whose function
+    was not recovered form a file-level target either way.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     file: Path
+    """Where the sites are; for a cause target, where the cause is."""
     function: str | None
     occurrences: tuple[SerializeAsAny[Occurrence], ...]
+    causes: tuple[str, ...] = ()
+    """For a cause target, the causes to fix (as `Occurrence.causes_of` names them);
+    `occurrences` are every site they are a cause of."""
 
     @property
     def label(self) -> str:
+        if self.causes:
+            return " + ".join(self.causes)
         where = self.function or "<file>"
         return f"{normalise_path(self.file)}::{where}"
+
+    def removed_by_causes(self) -> int:
+        """The sites fixing `causes` removes on its own: those with no other cause,
+        as far as the tool listed them."""
+        chosen = set(self.causes)
+        return sum(
+            1
+            for site in self.occurrences
+            if (keys := site.causes_of())
+            and chosen.issuperset(keys)
+            and not site.has_unlisted_causes()
+        )
 
     def keys(self) -> frozenset[str]:
         return frozenset(occurrence.key() for occurrence in self.occurrences)

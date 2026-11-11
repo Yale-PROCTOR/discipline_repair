@@ -23,6 +23,7 @@ from dr_agent.prompts import (
     render_repair_prompt,
     render_sites,
 )
+from dr_agent.tools.axm_violation.discipline import AxmViolationOccurrence
 from dr_agent.tools.base import Span
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
@@ -333,3 +334,54 @@ def test_a_site_reason_is_given_once(tmp_path: Path) -> None:
         "1 site, 1 at the start of that attempt: the gate requires fewer than 1."
         in prompt
     )
+
+
+def _axm_site(line: int, *keys: str) -> AxmViolationOccurrence:
+    return AxmViolationOccurrence(
+        file=Path("src/report.rs"),
+        span=Span(line=line, column=9),
+        cause_keys=keys,
+    )
+
+
+def test_a_cause_target_names_its_cause_and_what_fixing_it_removes(
+    tmp_path: Path,
+) -> None:
+    write = "write at src/model.rs:19:5"
+    sites = (_axm_site(1, write), _axm_site(2, write, "write at src/model.rs:9:5"))
+    target = RepairTarget(
+        file=Path("src/model.rs"), function=None, occurrences=sites, causes=(write,)
+    )
+    prompt = render_repair_prompt(
+        target,
+        report=InstrumentationReport(occurrences=sites),
+        workspace=tmp_path,
+        attempt=1,
+        instructions="",
+        guidance="## Working on a cause\n",
+    )
+    assert f"Cause: `{write}`\n" in prompt
+    assert f"File: `{tmp_path}/src/model.rs` (where the cause is)" in prompt
+    assert (
+        "Fixing it removes 1 of the 2 sites it is a cause of; the others have more "
+        "causes." in prompt
+    )
+    assert "Function" not in prompt
+    assert prompt.index("# Target") < prompt.index("## Working on a cause")
+
+
+def test_causes_fixed_together_are_named_together(tmp_path: Path) -> None:
+    a, b = "write at src/model.rs:19:5", "write at src/model.rs:9:5"
+    sites = (_axm_site(1, a, b),)
+    target = RepairTarget(
+        file=Path("src/model.rs"), function=None, occurrences=sites, causes=(a, b)
+    )
+    prompt = render_repair_prompt(
+        target,
+        report=InstrumentationReport(occurrences=sites),
+        workspace=tmp_path,
+        attempt=1,
+        instructions="",
+    )
+    assert f"Causes: `{a}`, `{b}`\n" in prompt
+    assert "Fixing them removes all 1 site they are causes of." in prompt

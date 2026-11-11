@@ -27,10 +27,16 @@ from dr_agent.models import (
     AgentRun,
     BuildResult,
     InstrumentationReport,
+    TargetScope,
     TestOutcome,
     TestResult,
 )
 from dr_agent.testrunner import ScriptedTestRunner
+from dr_agent.tools.axm_violation.discipline import (
+    AxmCause,
+    AxmViolationOccurrence,
+    AxmViolationTool,
+)
 from dr_agent.tools.base import Instrumentation, Occurrence, Span
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence, PtrOffsetTool
 
@@ -156,7 +162,9 @@ class TestConvergence:
         assert result.repaired_all
         assert len(result.iterations) == 1
         assert result.iterations[0].verdict is not None
-        assert result.iterations[0].verdict.accepted
+        verdict = result.iterations[0].verdict
+        assert verdict is not None
+        assert verdict.accepted
 
     def test_accepted_repair_persists_in_the_workspace(self, config: RunConfig) -> None:
         run_repair(
@@ -965,21 +973,20 @@ class TestGrouping:
     """`group_by` decides what one attempt covers; the occurrences are the same."""
 
     @pytest.mark.parametrize(
-        ("group_by", "unrepaired"),
+        ("scope", "unrepaired"),
         [
             ("file", ("src/lib.rs::<file>",)),
             ("function", ("src/lib.rs::cp_inflate", "src/lib.rs::cp_ptr")),
         ],
     )
     def test_the_scope_sets_the_targets(
-        self, config: RunConfig, group_by: str, unrepaired: tuple[str, ...]
+        self, config: RunConfig, scope: TargetScope, unrepaired: tuple[str, ...]
     ) -> None:
         agent = FakeAgentBinary(edits("// no progress\n"))
+        tool = PtrOffsetTool(ReplayInstrumentation([two_functions()]), scope=scope)
         result = run_repair(
-            config.model_copy(
-                update={"group_by": group_by, "max_attempts_per_target": 1}
-            ),
-            tools=make_tools(two_functions()),
+            config.model_copy(update={"max_attempts_per_target": 1}),
+            tools=[tool],
             agent=agent,
             tests=ScriptedTestRunner(PASSING),
         )
@@ -998,3 +1005,60 @@ class TestGrouping:
         )
         assert "Functions: `cp_inflate`, `cp_ptr`" in agent.prompts[0]
         assert "Function: `" not in agent.prompts[0]
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestCauseTargets:
+    """By default an AXM attempt's target is a cause, not a file or function."""
+
+    @staticmethod
+    def site(line: int, by: str) -> AxmViolationOccurrence:
+        return AxmViolationOccurrence(
+            file=Path("src/lib.rs"),
+            span=Span(line=line, column=5),
+            function="f",
+            causes=(AxmCause(by_site=by),),
+        )
+
+    def test_another_scope_can_be_set(self, config: RunConfig) -> None:
+        before = InstrumentationReport(occurrences=(self.site(1, "src/lib.rs:9:5"),))
+        agent = FakeAgentBinary(edits("// fixed\n"))
+        result = run_repair(
+            config,
+            tools=[
+                AxmViolationTool(
+                    ReplayInstrumentation([before, InstrumentationReport()]),
+                    scope="file",
+                )
+            ],
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert result.iterations[0].target.label == "src/lib.rs::<file>"
+        assert "## Working on a cause" not in agent.prompts[0]
+
+    def test_the_first_target_is_the_cause_with_most_sole_sites(
+        self, config: RunConfig
+    ) -> None:
+        site = self.site
+        before = InstrumentationReport(
+            occurrences=(
+                site(1, "src/lib.rs:9:5"),
+                site(2, "src/lib.rs:9:5"),
+                site(3, "src/lib.rs:7:5"),
+            )
+        )
+        after = InstrumentationReport(occurrences=(site(3, "src/lib.rs:7:5"),))
+        agent = FakeAgentBinary(edits("// fixed\n"))
+        result = run_repair(
+            config,
+            tools=[AxmViolationTool(ReplayInstrumentation([before, after]))],
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert "Cause: `write at src/lib.rs:9:5`" in agent.prompts[0]
+        assert "## Working on a cause" in agent.prompts[0]
+        assert result.iterations[0].target.label == "write at src/lib.rs:9:5"
+        verdict = result.iterations[0].verdict
+        assert verdict is not None
+        assert verdict.accepted

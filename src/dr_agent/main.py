@@ -99,12 +99,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="test_infrastructure checkout (default: the vendored copy)",
     )
     parser.add_argument(
-        "--group-by",
-        choices=["file", "function"],
-        default=RunConfig.model_fields["group_by"].default,
+        "--ptr-offset-group-by",
+        choices=["file", "function", "cause"],
+        default=RunConfig.model_fields["ptr_offset_group_by"].default,
         help=(
-            "scope of one repair attempt: all occurrences in a file, or those "
-            "in one function"
+            "scope of one ptr-offset attempt: all sites in a file, or those in one "
+            "function (it records no causes: cause groups by file)"
+        ),
+    )
+    parser.add_argument(
+        "--axm-group-by",
+        choices=["file", "function", "cause"],
+        default=RunConfig.model_fields["axm_group_by"].default,
+        help=(
+            "scope of one axm-violation attempt: the sites of one cause (those "
+            "with no located cause by file), all sites in a file, or those in one "
+            "function"
         ),
     )
     parser.add_argument(
@@ -121,7 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help=(
             "build the instrumented project without debug info; enclosing "
-            "functions are not recovered (not with --group-by function)"
+            "functions are not recovered (not with a group-by of function)"
         ),
     )
     parser.add_argument(
@@ -226,7 +236,8 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         test_vectors=args.test_vectors,
         agent=args.agent,
         model=args.model,
-        group_by=args.group_by,
+        ptr_offset_group_by=args.ptr_offset_group_by,
+        axm_group_by=args.axm_group_by,
         max_attempts_per_target=args.max_attempts_per_target,
         replay=tuple(args.replay or ()),
         tools=tuple(args.tools),

@@ -168,8 +168,14 @@ def _iterate(
         *tests.protected_paths(workspace),
     )
 
+    scope = tool.scope
     baseline = tool.report(workspace)
-    logger.info("[%s] baseline: %d occurrence(s)", tool.name, len(baseline.occurrences))
+    logger.info(
+        "[%s] baseline: %d occurrence(s); targets by %s",
+        tool.name,
+        len(baseline.occurrences),
+        scope,
+    )
 
     current = baseline
     iterations: list[IterationRecord] = []
@@ -183,8 +189,9 @@ def _iterate(
             logger.info("[%s] no occurrences remain; stopping", tool.name)
             break
 
+        own = tool.targets(current, scope=scope)
         target = select_target(
-            build_targets(current, scope=config.group_by), exclude=abandoned
+            build_targets(current, scope=scope, own=own), exclude=abandoned
         )
         if target is None:
             logger.info(
@@ -210,6 +217,7 @@ def _iterate(
             attempt=attempt,
             instructions=tool.instructions,
             verification_cmd=tool.verification_command(target),
+            guidance=tool.target_guidance(target),
             previous=rejected.get(target.label),
         )
         # Written before the agent runs, so an attempt cut short by a kill still

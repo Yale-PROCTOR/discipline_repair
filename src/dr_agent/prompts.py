@@ -61,12 +61,19 @@ def render_repair_prompt(
     instructions: str,
     verification_cmd: str | None = None,
     previous: PreviousAttempt | None = None,
+    guidance: str = "",
 ) -> str:
-    """Build the instruction for one repair attempt."""
+    """Build the instruction for one repair attempt.
+
+    `guidance` is what the tool says about working on this target
+    (`DisciplineTool.target_guidance`), after the target.
+    """
     sections = [
         instructions,
         _render_target(target, report, workspace, verification_cmd=verification_cmd),
     ]
+    if guidance:
+        sections.append(guidance.strip())
 
     if previous is not None and previous.verdict.reasons:
         sections.append(_render_feedback(attempt, previous))
@@ -111,18 +118,19 @@ def _render_target(
     *,
     verification_cmd: str | None,
 ) -> str:
-    lines = [
-        "# Target",
-        "",
-        f"Workspace: `{workspace}`",
-        f"File: `{workspace / target.file}`",
-    ]
-    if target.function is not None:
-        lines.append(f"Function: `{target.function}`")
+    lines = ["# Target", "", f"Workspace: `{workspace}`"]
+    if target.causes:
+        # The sites are wherever the causes reach: no function to name.
+        lines.extend(_render_causes(target, workspace))
     else:
-        involved = sorted({o.function for o in target.occurrences if o.function})
-        if involved:
-            lines.append("Functions: " + ", ".join(f"`{name}`" for name in involved))
+        lines.append(f"File: `{workspace / target.file}`")
+        if target.function is not None:
+            lines.append(f"Function: `{target.function}`")
+        else:
+            involved = sorted({o.function for o in target.occurrences if o.function})
+            if involved:
+                names = ", ".join(f"`{name}`" for name in involved)
+                lines.append(f"Functions: {names}")
     count, total = len(target.occurrences), len(report.occurrences)
     lines.extend(
         [
@@ -148,6 +156,26 @@ def _render_target(
             f"`{verification_cmd}` reports what remains."
         )
     return "\n".join(lines)
+
+
+def _render_causes(target: RepairTarget, workspace: Path) -> list[str]:
+    """`Cause:`, where it is, and the sites fixing it removes."""
+    one = len(target.causes) == 1
+    title, where, pronoun, of = (
+        ("Cause", "the cause is", "it", "it is a cause of")
+        if one
+        else ("Causes", "the first cause is", "them", "they are causes of")
+    )
+    removed, count = target.removed_by_causes(), len(target.occurrences)
+    if removed == count:
+        effect = f"all {_sites(count)} {of}"
+    else:
+        effect = f"{removed} of the {_sites(count)} {of}; the others have more causes"
+    return [
+        f"{title}: " + ", ".join(f"`{cause}`" for cause in target.causes),
+        f"File: `{workspace / target.file}` (where {where})",
+        f"Fixing {pronoun} removes {effect}.",
+    ]
 
 
 def _sites(count: int) -> str:

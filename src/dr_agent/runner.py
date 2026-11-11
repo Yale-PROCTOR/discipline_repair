@@ -151,7 +151,13 @@ def active_tools_for(
                     artifacts=art_dir,
                     debuginfo=config.debuginfo,
                 )
-            tools.append(PtrOffsetTool(instrumentation, debuginfo=config.debuginfo))
+            tools.append(
+                PtrOffsetTool(
+                    instrumentation,
+                    debuginfo=config.debuginfo,
+                    scope=config.ptr_offset_group_by,
+                )
+            )
         elif tool_name == "axm-violation":
             if config.replay:
                 instrumentation = ReplayInstrumentation.from_files(
@@ -168,7 +174,13 @@ def active_tools_for(
                     artifacts=art_dir,
                     debuginfo=config.debuginfo,
                 )
-            tools.append(AxmViolationTool(instrumentation, debuginfo=config.debuginfo))
+            tools.append(
+                AxmViolationTool(
+                    instrumentation,
+                    debuginfo=config.debuginfo,
+                    scope=config.axm_group_by,
+                )
+            )
         else:
             raise ValueError(f"unknown discipline repair tool: {tool_name!r}")
     return tuple(tools)

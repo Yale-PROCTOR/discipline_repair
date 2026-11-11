@@ -7,15 +7,18 @@ from typing import TYPE_CHECKING, Any, override
 
 from pydantic import BaseModel, ConfigDict
 
+from dr_agent.models import RepairTarget
 from dr_agent.tools.base import (
+    SITES_FILE,
     DisciplineTool,
     Instrumentation,
     Occurrence,
     check_script,
 )
+from dr_agent.tools.sites import cause_index, position, split_location
 
 if TYPE_CHECKING:
-    from dr_agent.models import InstrumentationReport
+    from dr_agent.models import InstrumentationReport, TargetScope
 
 _AXM_VIOLATION_INSTRUCTIONS = """\
 # Aliasing XOR Mutation (AXM) violations
@@ -274,6 +277,21 @@ class AxmViolationOccurrence(Occurrence):
         return self.cause_keys is None and self.more_causes > 0
 
 
+_CAUSE_GUIDANCE = """\
+## Working on a cause
+
+The target is a cause: its sites go away when it is fixed, wherever they are. Start
+from the pointer accessed at its sites and where it got its value (the `_site`
+locations in their `causes`, in `{sites}`); for a write, also where the
+writing pointer got its value. Follow a pointer into the caller when it was passed
+in, and fix the overlap where it starts.
+
+Then run the check. If the count did not drop and the summary shows this target's
+cause gone but a new cause on the same sites, the analysis had reported only the
+first thing that invalidated the pointer; the next one is now visible. Fix it too,
+in this attempt: the target is done when its sites are gone, not when its cause moved.
+"""
+
 _CHECK_SCRIPT = ".scripts/check_axm.sh"
 
 
@@ -285,10 +303,15 @@ class AxmViolationTool(DisciplineTool):
     workspace_files = (_CHECK_SCRIPT,)
 
     def __init__(
-        self, instrumentation: Instrumentation, *, debuginfo: bool = True
+        self,
+        instrumentation: Instrumentation,
+        *,
+        debuginfo: bool = True,
+        scope: TargetScope = "cause",
     ) -> None:
         self.instrumentation = instrumentation
         self.debuginfo = debuginfo
+        self.scope = scope
         """Whether the agent's check script builds with debug info, as the gate does."""
 
     @override
@@ -311,6 +334,57 @@ class AxmViolationTool(DisciplineTool):
         script_path.chmod(0o755)
 
     @override
+    def targets(
+        self, report: InstrumentationReport, *, scope: TargetScope
+    ) -> tuple[RepairTarget, ...]:
+        """By cause, for `scope` "cause": first each cause that is the only cause of
+        some site, the most such sites first (fixing it alone removes them); then
+        the causes of each site that has several, the fewest first (no single
+        one of them removes it). Sites with no located cause are left out."""
+        if scope != "cause":
+            return ()
+        sites = sorted(report.occurrences, key=position)
+        by_cause: dict[str, list[Occurrence]] = {}
+        for site in sites:
+            for key in site.causes_of():
+                by_cause.setdefault(key, []).append(site)
+
+        groups: list[tuple[str, ...]] = [
+            (entry["cause"],) for entry in cause_index(sites) if entry["only_cause_of"]
+        ]
+        together: set[tuple[str, ...]] = {
+            keys
+            for site in sites
+            if len(keys := site.causes_of()) > 1 and not site.has_unlisted_causes()
+        }
+        groups.extend(sorted(together, key=lambda keys: (len(keys), keys)))
+        return tuple(_cause_target(keys, by_cause) for keys in groups)
+
+    @override
+    def target_guidance(self, target: RepairTarget) -> str:
+        if not target.causes:
+            return ""
+        return _CAUSE_GUIDANCE.format(sites=SITES_FILE)
+
+    @override
     def verification_command(self, target: Any) -> str | None:
         del target  # the check covers the whole project, as the gate does
         return _CHECK_SCRIPT
+
+
+def _cause_target(
+    keys: tuple[str, ...], by_cause: dict[str, list[Occurrence]]
+) -> RepairTarget:
+    """The target of fixing `keys`: every site they are a cause of."""
+    members: dict[str, Occurrence] = {}
+    for key in keys:
+        for site in by_cause[key]:
+            members.setdefault(site.key(), site)
+    location = keys[0].rpartition(" at ")[2]
+    file, _, _ = split_location(location)
+    return RepairTarget(
+        file=Path(file),
+        function=None,
+        occurrences=tuple(sorted(members.values(), key=position)),
+        causes=keys,
+    )

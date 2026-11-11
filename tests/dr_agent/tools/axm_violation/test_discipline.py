@@ -269,3 +269,73 @@ def test_the_check_script_follows_the_debug_info_setting(tmp_path: Path) -> None
         ).scaffold_workspace(tmp_path, repo_root=tmp_path / "repo")
         content = (tmp_path / ".scripts" / "check_axm.sh").read_text()
         assert ("--no-debuginfo" in content) is not debuginfo
+
+
+WRITE_A = AxmCause(by_site="src/model.rs:19:5")
+WRITE_B = AxmCause(by_site="src/model.rs:95:9")
+OUTSIDE_C = AxmCause(outside="src/model.rs:46:23")
+
+
+def _site(line: int, *causes: AxmCause) -> AxmViolationOccurrence:
+    return AxmViolationOccurrence(
+        file=Path("src/report.rs"), span=Span(line=line, column=9), causes=causes
+    )
+
+
+class TestCauseTargets:
+    def test_only_for_the_cause_scope(self) -> None:
+        tool = AxmViolationTool(DummyInstrumentation())
+        report = InstrumentationReport(occurrences=(_site(1, WRITE_A),))
+        assert tool.targets(report, scope="function") == ()
+        assert tool.targets(report, scope="file") == ()
+
+    def test_sole_causes_by_effect_then_the_causes_of_shared_sites(self) -> None:
+        report = InstrumentationReport(
+            occurrences=(
+                _site(1, WRITE_A),
+                _site(2, WRITE_B),
+                _site(3, WRITE_B),
+                _site(4, WRITE_A, OUTSIDE_C),
+                _site(5),  # no located cause: left to the generic grouping
+            )
+        )
+        targets = AxmViolationTool(DummyInstrumentation()).targets(
+            report, scope="cause"
+        )
+        assert [
+            (t.causes, t.removed_by_causes(), len(t.occurrences)) for t in targets
+        ] == [
+            (("write at src/model.rs:95:9",), 2, 2),
+            (("write at src/model.rs:19:5",), 1, 2),
+            (
+                (
+                    "write at src/model.rs:19:5",
+                    "outside the field borrowed at src/model.rs:46:23",
+                ),
+                2,
+                2,
+            ),
+        ]
+        assert targets[0].file == Path("src/model.rs")
+        assert targets[0].function is None
+        assert targets[0].label == "write at src/model.rs:95:9"
+
+    def test_a_cause_no_site_has_alone_is_no_target_by_itself(self) -> None:
+        """Fixing it alone removes nothing, which the gate rejects."""
+        report = InstrumentationReport(occurrences=(_site(1, WRITE_A, WRITE_B),))
+        targets = AxmViolationTool(DummyInstrumentation()).targets(
+            report, scope="cause"
+        )
+        assert [t.causes for t in targets] == [
+            ("write at src/model.rs:19:5", "write at src/model.rs:95:9")
+        ]
+
+    def test_the_guidance_is_for_cause_targets_only(self) -> None:
+        tool = AxmViolationTool(DummyInstrumentation())
+        report = InstrumentationReport(occurrences=(_site(1, WRITE_A),))
+        (target,) = tool.targets(report, scope="cause")
+        assert "## Working on a cause" in tool.target_guidance(target)
+        plain = RepairTarget(
+            file=Path("src/report.rs"), function="f", occurrences=report.occurrences
+        )
+        assert tool.target_guidance(plain) == ""
