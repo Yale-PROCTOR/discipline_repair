@@ -24,11 +24,11 @@ from dr_agent.models import (
     TestResult,
 )
 from dr_agent.prompts import (
-    OCCURRENCES_FILE,
     PROMPTS_DIR,
+    SITES_FILE,
     PreviousAttempt,
-    render_occurrences,
     render_repair_prompt,
+    render_sites,
 )
 from dr_agent.targets import build_targets, select_target
 from dr_agent.testrunner import TestRunner
@@ -205,6 +205,7 @@ def _iterate(
 
         prompt = render_repair_prompt(
             target,
+            report=current,
             workspace=workspace,
             attempt=attempt,
             instructions=tool.instructions,
@@ -218,9 +219,9 @@ def _iterate(
         if artifacts is not None:
             artifacts.write(f"{where}/prompt.md", prompt)
             transcript = artifacts.path(f"{where}/agent.jsonl")
-        # The files the prompt points to: the occurrences, too many to inline, and
-        # on a retry the rejected attempt.  Kept beside the prompt in the artifacts.
-        files = {OCCURRENCES_FILE: render_occurrences(target)}
+        # The files the prompt points to: the sites, too many to inline, and on a
+        # retry the rejected attempt.  Kept beside the prompt in the artifacts.
+        files = {SITES_FILE: render_sites(current, target)}
         if target.label in rejected:
             files.update(rejected[target.label].files())
         for name, content in files.items():

@@ -16,15 +16,20 @@ from dr_agent.models import (
 )
 from dr_agent.prompts import (
     PREVIOUS_DIFF_FILE,
-    PREVIOUS_REMAINING_FILE,
+    PREVIOUS_SITES_FILE,
+    SITES_FILE,
     PreviousAttempt,
-    render_occurrences,
-    render_remaining,
+    render_previous_sites,
     render_repair_prompt,
+    render_sites,
 )
-from dr_agent.tools.axm_violation.discipline import AxmCause, AxmViolationOccurrence
 from dr_agent.tools.base import Span
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
+
+
+def _whole(target: RepairTarget, *others: PtrOffsetOccurrence) -> InstrumentationReport:
+    """The project's report: the target's sites and `others`."""
+    return InstrumentationReport(occurrences=(*target.occurrences, *others))
 
 
 def test_render_prompt_basic(tmp_path: Path) -> None:
@@ -43,6 +48,7 @@ def test_render_prompt_basic(tmp_path: Path) -> None:
     )
     prompt = render_repair_prompt(
         target,
+        report=_whole(target),
         workspace=tmp_path,
         attempt=1,
         instructions="# Custom Tool Instructions\n",
@@ -50,15 +56,18 @@ def test_render_prompt_basic(tmp_path: Path) -> None:
     assert "# Custom Tool Instructions" in prompt
     assert f"Workspace: `{tmp_path}`" in prompt
     assert "Function: `cp_block`" in prompt
-    assert "1 occurrence observed at runtime" in prompt
-    assert "`.prompts/occurrences.json`" in prompt
+    assert "1 site of this target, of 1 in the project" in prompt
+    assert f"`{SITES_FILE}`" in prompt
     assert "line=494" not in prompt
     assert "## Verification Tools:" not in prompt
     assert "reports what remains" not in prompt
-    assert json.loads(render_occurrences(target)) == {
-        "file": "src/lib.rs",
-        "function": "cp_block",
+    assert json.loads(render_sites(_whole(target), target)) == {
         "observed": "at runtime, while the test suite ran, before your changes",
+        "target": {
+            "file": "src/lib.rs",
+            "function": "cp_block",
+            "sites": ["src/lib.rs:494:27"],
+        },
         "count": 1,
         "sites": [
             {
@@ -90,6 +99,7 @@ def test_render_prompt_with_verification_scripts(tmp_path: Path) -> None:
     )
     prompt = render_repair_prompt(
         target,
+        report=_whole(target),
         workspace=tmp_path,
         attempt=1,
         instructions="# Custom Tool Instructions\n",
@@ -121,6 +131,7 @@ def test_render_prompt_with_rejection_feedback(tmp_path: Path) -> None:
     )
     prompt = render_repair_prompt(
         target,
+        report=_whole(target),
         workspace=tmp_path,
         attempt=2,
         instructions="# Custom Tool Instructions\n",
@@ -154,17 +165,18 @@ def test_a_retry_is_pointed_at_the_rejected_change(tmp_path: Path) -> None:
     )
     prompt = render_repair_prompt(
         _file_target("f"),
+        report=_whole(_file_target("f")),
         workspace=tmp_path,
         attempt=2,
         instructions="",
         previous=previous,
     )
     assert f"Its change is in `{PREVIOUS_DIFF_FILE}`." in prompt
-    assert f"`{PREVIOUS_REMAINING_FILE}`" in prompt
+    assert f"`{PREVIOUS_SITES_FILE}`" in prompt
     assert f"git apply {PREVIOUS_DIFF_FILE}" in prompt
     assert previous.files() == {
         PREVIOUS_DIFF_FILE: previous.patch,
-        PREVIOUS_REMAINING_FILE: render_remaining(remaining),
+        PREVIOUS_SITES_FILE: render_previous_sites(remaining),
     }
 
 
@@ -173,33 +185,14 @@ def test_without_a_report_after_it_only_the_change_is_given(tmp_path: Path) -> N
     previous = PreviousAttempt(verdict=REJECTED, patch="diff\n", remaining=None)
     prompt = render_repair_prompt(
         _file_target("f"),
+        report=_whole(_file_target("f")),
         workspace=tmp_path,
         attempt=2,
         instructions="",
         previous=previous,
     )
-    assert PREVIOUS_REMAINING_FILE not in prompt
+    assert PREVIOUS_SITES_FILE not in prompt
     assert list(previous.files()) == [PREVIOUS_DIFF_FILE]
-
-
-def test_remaining_sites_are_listed_by_file_in_order() -> None:
-    text = render_remaining(
-        InstrumentationReport(
-            occurrences=(
-                _site("src/b.rs", 9, "g"),
-                _site("src/a.rs", 20, "f"),
-                _site("src/a.rs", 4, "f"),
-            )
-        )
-    )
-    document = json.loads(text)
-    assert document["count"] == 3
-    assert [site["site"] for site in document["sites"]] == [
-        "src/a.rs:4:5",
-        "src/a.rs:20:5",
-        "src/b.rs:9:5",
-    ]
-    assert "causes" not in document
 
 
 def _file_target(*functions: str | None) -> RepairTarget:
@@ -221,6 +214,7 @@ def _file_target(*functions: str | None) -> RepairTarget:
 def test_a_file_target_lists_the_functions_it_covers(tmp_path: Path) -> None:
     prompt = render_repair_prompt(
         _file_target("cp_ptr", "cp_block", "cp_ptr"),
+        report=_whole(_file_target("cp_ptr", "cp_block", "cp_ptr")),
         workspace=tmp_path,
         attempt=1,
         instructions="",
@@ -230,8 +224,9 @@ def test_a_file_target_lists_the_functions_it_covers(tmp_path: Path) -> None:
 
 
 def test_a_file_target_without_names_lists_none(tmp_path: Path) -> None:
+    target = _file_target(None, None)
     prompt = render_repair_prompt(
-        _file_target(None, None), workspace=tmp_path, attempt=1, instructions=""
+        target, report=_whole(target), workspace=tmp_path, attempt=1, instructions=""
     )
     assert "Function" not in prompt
 
@@ -242,97 +237,37 @@ def test_the_prompt_stays_short_however_many_occurrences_there_are(
     target = _file_target(*["f"] * 500)
     prompt = render_repair_prompt(
         target,
+        report=_whole(target),
         workspace=tmp_path,
         attempt=1,
         instructions="",
         verification_cmd=".scripts/check.sh",
     )
-    assert "500 occurrences observed at runtime" in prompt
+    assert "500 sites of this target, of 500 in the project" in prompt
     assert "`.scripts/check.sh` reports what remains" in prompt
-    assert len(prompt) < 2000
-    assert len(json.loads(render_occurrences(target))["sites"]) == 500
+    assert len(prompt) < 2500
+    assert len(json.loads(render_sites(_whole(target), target))["sites"]) == 500
 
 
-def _axm(line: int, *causes: AxmCause, more: int = 0) -> AxmViolationOccurrence:
-    return AxmViolationOccurrence(
-        file=Path("src/report.rs"),
-        span=Span(line=line, column=9),
-        function="total",
-        causes=causes,
-        more_causes=more,
+def test_the_site_list_covers_the_whole_project_and_names_the_target(
+    tmp_path: Path,
+) -> None:
+    """The gate counts every site: the prompt and the list do too."""
+    target = _file_target("f")
+    elsewhere = _site("src/other.rs", 3, "g")
+    prompt = render_repair_prompt(
+        target,
+        report=_whole(target, elsewhere),
+        workspace=tmp_path,
+        attempt=1,
+        instructions="",
     )
-
-
-WRITE_19 = AxmCause(by_site="src/model.rs:19:5", pointer="item")
-WRITE_95 = AxmCause(by_site="src/model.rs:95:9", hit_site="src/model.rs:91:9")
-OUTSIDE_46 = AxmCause(outside="src/model.rs:46:23")
-
-
-def test_the_cause_index_puts_the_cause_with_most_sole_sites_first() -> None:
-    """A site goes away once every cause of it is fixed: `only_cause_of` counts
-    those one fix removes, and a site with unlisted causes is never one of them."""
-    document = json.loads(
-        render_remaining(
-            InstrumentationReport(
-                occurrences=(
-                    _axm(8, WRITE_95, WRITE_95),  # one distinct cause
-                    _axm(19, WRITE_19),
-                    _axm(20, WRITE_19, more=1),
-                    _axm(31, WRITE_19, OUTSIDE_46),
-                    _axm(42, OUTSIDE_46),
-                    _axm(53, OUTSIDE_46),
-                )
-            )
-        )
-    )
-    assert document["causes"] == [
-        {
-            "cause": "outside the field borrowed at src/model.rs:46:23",
-            "only_cause_of": 2,
-            "sites": ["src/report.rs:31:9", "src/report.rs:42:9", "src/report.rs:53:9"],
-        },
-        {
-            "cause": "write at src/model.rs:19:5",
-            "only_cause_of": 1,
-            "sites": ["src/report.rs:19:9", "src/report.rs:20:9", "src/report.rs:31:9"],
-        },
-        {
-            "cause": "write at src/model.rs:95:9",
-            "only_cause_of": 1,
-            "sites": ["src/report.rs:8:9"],
-        },
+    assert "1 site of this target, of 2 in the project" in prompt
+    assert "accepted when it leaves fewer than 2 sites" in prompt
+    document = json.loads(render_sites(_whole(target, elsewhere), target))
+    assert document["count"] == 2
+    assert document["target"] == {"file": "src/lib.rs", "sites": ["src/lib.rs:10:1"]}
+    assert [site["site"] for site in document["sites"]] == [
+        "src/lib.rs:10:1",
+        "src/other.rs:3:5",
     ]
-
-
-def test_causes_listed_by_location_count_beyond_the_listed_ones() -> None:
-    """A site whose unlisted causes are at the same write still has one cause;
-    one with a cause the analyzer did not locate is not counted."""
-    complete = _axm(20, WRITE_19, more=5).model_copy(
-        update={"cause_keys": ("write at src/model.rs:19:5",)}
-    )
-    unlocated = _axm(21, WRITE_19).model_copy(
-        update={"cause_keys": ("write at src/model.rs:19:5", "")}
-    )
-    document = json.loads(
-        render_remaining(InstrumentationReport(occurrences=(complete, unlocated)))
-    )
-    assert document["causes"] == [
-        {
-            "cause": "write at src/model.rs:19:5",
-            "only_cause_of": 1,
-            "sites": ["src/report.rs:20:9", "src/report.rs:21:9"],
-        }
-    ]
-    assert "cause_keys" not in document["sites"][0]
-
-
-def test_an_axm_site_keeps_only_what_the_analyzer_recorded() -> None:
-    record = _axm(20, WRITE_19, more=2).record()
-    assert record == {
-        "site": "src/report.rs:20:9",
-        "function": "total",
-        "access": "read",
-        "causes": [{"by_site": "src/model.rs:19:5", "pointer": "item"}],
-        "more_causes": 2,
-    }
-    assert "more_causes" not in _axm(20, WRITE_19).record()

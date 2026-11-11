@@ -28,23 +28,29 @@ writes. When an invalidated pointer is subsequently dereferenced (read or writte
 or a pointer obtained from a struct field is used outside that field, the dynamic
 analysis flags an AXM violation.
 
-## Reading an occurrence
+## Reading a site
 
-Each occurrence is `<location>: invalid <read|write> through <pointer> (<loc>)`, then
-one line per cause: `caused by the write at <loc> through <pointer> (<loc>)`. The
-location after a pointer is where it got its value: an assignment, the call that
-passed it, or, for a pointer whose origin the analysis could not follow (e.g. one
-from C code), its first use. A temporary
-is named after the pointer it was computed from (`a temporary from `p``).
-`derived from <pointer>` names the pointer the accessed one was obtained from, when
-the write invalidated that one rather than the accessed pointer itself. These
-locations can be in other functions than the access.
+Each entry of `sites` is one place where an invalid access happened: `site` is its
+location (`file:line:column`), `function` the function it is in, `access` whether it
+read or wrote, and `causes` why the pointer it went through was invalid, one object
+per cause:
+- `by_site` is the write that invalidated the pointer, and `by_pointer` the pointer
+  that write went through; `pointer` is the pointer accessed at the site.
+- Each pointer's `_site` is where it got its value: an assignment, the call that
+  passed it, or, for a pointer whose origin the analysis could not follow (e.g. one
+  from C code), its first use. A temporary is named `<...>`, and its `_from` names
+  the pointer it was computed from.
+- `hit` (with `hit_site`, `hit_from`) names the pointer the accessed one was obtained
+  from, when the write invalidated that one rather than the accessed pointer itself.
+- `outside`, instead of a write: the pointer was obtained from a struct field at that
+  location, and the access reaches memory outside that field (a header before it,
+  the struct around it, or the next fields used as an array), which a reference to
+  the field cannot do.
 
-A cause can also be `outside the field it was borrowed from at <loc>`: the pointer
-was obtained from a struct field at `<loc>`, and the access reaches memory outside
-that field (a header before it, the struct around it, or the next fields used as an
-array), which a reference to the field cannot do. Up to three causes are listed; the
-rest are counted.
+These locations can be in other functions than the access. A part the analysis did
+not record is left out. Up to three causes are listed per site and `more_causes`
+counts the rest, which mostly differ only in the pointers; `causes` at the top level
+indexes every cause of every site by where it is fixed.
 
 ## Repairing
 
@@ -95,13 +101,13 @@ Before finishing, read your whole change once more against these points.
 - Preserve observable behaviour exactly. The test suite must still pass.
 - Do not hide a pointer from the analysis, e.g. by making it from an integer
   (`p as usize as *mut T`, a transmute): what is reached through it is no longer
-  checked, so such a repair is rejected. The check script lists these sites under
-  "Hidden from the analysis".
+  checked, so such a repair is rejected. The site lists name these places under
+  `hidden`.
 - Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
   function: those are the crate's fixed API. Keep the layout of `#[repr(C)]` types
   that exported functions use.
 - Keep the change scoped to the target below and to the code at the locations its
-  occurrences name: where each pointer got its value and where the invalidating
+  sites name: where each pointer got its value and where the invalidating
   write is, and to what those changes require to compile and keep behaviour: the
   declaration of a struct or parameter you change, and its other uses. These can be
   in other functions or files than the target; change them when that is where the

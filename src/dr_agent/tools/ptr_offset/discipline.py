@@ -35,6 +35,13 @@ precedes the base -- a cursor that alternately advances and retreats while drift
 forward overall is the common case. Such code is still in scope: the negative
 *offset* is what blocks the conversion, regardless of where the pointer ends up.
 
+## Reading a site
+
+Each entry of `sites` is one backward move observed at runtime: `site` is its
+location (`file:line:column`), `function` the function it is in, `value` the move as a
+signed count (elements, or bytes for the `byte_` methods) and `method` the pointer
+method that made it, when the analysis recorded it.
+
 ## Constraints
 
 - Work only inside the workspace named below. A copy of this project may exist

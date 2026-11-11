@@ -30,8 +30,15 @@ class ConcealedSite(BaseModel):
     what: str
     """What is hidden there, e.g. "pointer `p` made from an integer"."""
 
+    def location(self) -> str:
+        return f"{normalise_path(self.file)}:{self.line}:{self.column}"
+
     def describe(self) -> str:
-        return f"{normalise_path(self.file)}:{self.line}:{self.column}: {self.what}"
+        return f"{self.location()}: {self.what}"
+
+    def record(self) -> dict[str, str]:
+        """The site as the agent queries it, in JSON."""
+        return {"site": self.location(), "what": self.what}
 
 
 class InstrumentationReport(BaseModel):

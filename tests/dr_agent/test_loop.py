@@ -347,7 +347,7 @@ class TestRenamedBackwardMove:
         listed: list[str] = []
 
         def read_list(workspace: Path) -> None:
-            listed.append((workspace / ".prompts" / "occurrences.json").read_text())
+            listed.append((workspace / ".prompts" / "sites.json").read_text())
 
         run_repair(
             walking_back,
@@ -835,13 +835,13 @@ class TestEvidence:
         )
         first, second = given
         assert first == {}
-        assert sorted(second) == ["attempt.diff", "remaining.json"]
+        assert sorted(second) == ["attempt.diff", "sites.json"]
         assert "+// try 1" in second["attempt.diff"]
-        assert json.loads(second["remaining.json"])["count"] == 2
+        assert json.loads(second["sites.json"])["count"] == 2
         # The retry starts from the code before the rejected attempt.
         assert sources == ["// original\n", "// original\n"]
         kept = sorted((tmp_path / "artifacts").glob("iterations/02-*/previous/*"))
-        assert [path.name for path in kept] == ["attempt.diff", "remaining.json"]
+        assert [path.name for path in kept] == ["attempt.diff", "sites.json"]
 
     def test_the_occurrences_file_exists_only_while_the_agent_runs(
         self, config: RunConfig, tmp_path: Path
@@ -852,7 +852,7 @@ class TestEvidence:
 
         def look(workspace: Path) -> None:
             workspaces.append(workspace)
-            seen.append((workspace / ".prompts" / "occurrences.json").is_file())
+            seen.append((workspace / ".prompts" / "sites.json").is_file())
 
         run_repair(
             config.model_copy(update={"max_attempts_per_target": 1}),
@@ -863,7 +863,7 @@ class TestEvidence:
         )
         assert seen == [True]
         assert not (workspaces[0] / ".prompts").exists()
-        kept = list((tmp_path / "artifacts").glob("iterations/*/occurrences.json"))
+        kept = list((tmp_path / "artifacts").glob("iterations/*/sites.json"))
         assert len(kept) == 1
 
     @pytest.mark.parametrize(("stderr", "kept"), [("boom\n", True), ("", False)])

@@ -2,24 +2,20 @@
 
 from __future__ import annotations
 
-import json
-from collections import Counter
-from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from dr_agent.models import GateVerdict, InstrumentationReport, RepairTarget
-from dr_agent.tools.base import Occurrence, normalise_path
+from dr_agent.sites import render, site_document
 
 PROMPTS_DIR = ".prompts"
 """Where the files of one attempt live in the workspace: the prompt and what it
 points to.  They exist only while the agent runs."""
 
 PROMPT_FILE = f"{PROMPTS_DIR}/prompt.md"
-OCCURRENCES_FILE = f"{PROMPTS_DIR}/occurrences.json"
+SITES_FILE = f"{PROMPTS_DIR}/sites.json"
 PREVIOUS_DIFF_FILE = f"{PROMPTS_DIR}/previous/attempt.diff"
-PREVIOUS_REMAINING_FILE = f"{PROMPTS_DIR}/previous/remaining.json"
+PREVIOUS_SITES_FILE = f"{PROMPTS_DIR}/previous/sites.json"
 
 
 @dataclass(frozen=True)
@@ -39,13 +35,14 @@ class PreviousAttempt:
         if self.patch:
             files[PREVIOUS_DIFF_FILE] = self.patch
         if self.remaining is not None:
-            files[PREVIOUS_REMAINING_FILE] = render_remaining(self.remaining)
+            files[PREVIOUS_SITES_FILE] = render_previous_sites(self.remaining)
         return files
 
 
 def render_repair_prompt(
     target: RepairTarget,
     *,
+    report: InstrumentationReport,
     workspace: Path,
     attempt: int,
     instructions: str,
@@ -55,7 +52,7 @@ def render_repair_prompt(
     """Build the instruction for one repair attempt."""
     sections = [
         instructions,
-        _render_target(target, workspace, verification_cmd=verification_cmd),
+        _render_target(target, report, workspace, verification_cmd=verification_cmd),
     ]
 
     if previous is not None and previous.verdict.reasons:
@@ -92,7 +89,11 @@ def render_repair_prompt(
 
 
 def _render_target(
-    target: RepairTarget, workspace: Path, *, verification_cmd: str | None
+    target: RepairTarget,
+    report: InstrumentationReport,
+    workspace: Path,
+    *,
+    verification_cmd: str | None,
 ) -> str:
     lines = [
         "# Target",
@@ -106,89 +107,52 @@ def _render_target(
         involved = sorted({o.function for o in target.occurrences if o.function})
         if involved:
             lines.append("Functions: " + ", ".join(f"`{name}`" for name in involved))
-    count = len(target.occurrences)
+    count, total = len(target.occurrences), len(report.occurrences)
     lines.extend(
         [
             "",
             (
-                f"{count} occurrence{'s' if count != 1 else ''} observed at runtime "
-                f"while the test suite ran, in `{OCCURRENCES_FILE}`: `sites` holds "
-                "each one with what the analysis recorded there and, when it "
-                "records causes, `causes` indexes the sites by cause, the cause that "
-                "is the only one of the most sites first. A site goes away once "
-                "every cause of it is fixed. Query the file with a script (Python's "
-                "`json` module) rather than reading it whole: it can be long."
+                f"{_sites(count)} of this target, of {total} in the project, observed "
+                "at runtime while the test suite ran. Every site of the project is in "
+                f"`{SITES_FILE}`: `target` names this target and its sites, `sites` "
+                "holds each site with what the analysis recorded there, `causes` "
+                "(when the analysis records causes) indexes the sites by cause, the "
+                "cause that is the only one of the most sites first, and `hidden` "
+                "lists the places the analysis cannot see through. A site goes away "
+                "once every cause of it is fixed. Query the file with a script "
+                "(Python's `json` module) rather than reading it whole: it can be "
+                "long."
+            ),
+            "",
+            (
+                "The attempt is judged on the whole project: it is accepted when it "
+                f"leaves fewer than {total} sites, hides nothing new from the "
+                "analysis, builds and passes the tests."
             ),
         ]
     )
     if verification_cmd:
         lines.append(
-            f"It is the list as of the start of this attempt; `{verification_cmd}` "
-            "reports what remains."
+            f"`{SITES_FILE}` is as of the start of this attempt; "
+            f"`{verification_cmd}` reports what remains."
         )
     return "\n".join(lines)
 
 
-def render_occurrences(target: RepairTarget) -> str:
-    """The occurrences of a target, for `OCCURRENCES_FILE`."""
-    header: dict[str, Any] = {"file": normalise_path(target.file)}
-    if target.function is not None:
-        header["function"] = target.function
-    header["observed"] = "at runtime, while the test suite ran, before your changes"
-    return _occurrences_document(target.occurrences, header)
+def _sites(count: int) -> str:
+    return f"{count} site{'s' if count != 1 else ''}"
 
 
-def render_remaining(report: InstrumentationReport) -> str:
-    """Every site of a report, in every file, for `PREVIOUS_REMAINING_FILE`."""
-    header = {"observed": "by the check, after the previous attempt's change"}
-    return _occurrences_document(report.occurrences, header)
+def render_sites(report: InstrumentationReport, target: RepairTarget) -> str:
+    """Every site at the start of an attempt on `target`, for `SITES_FILE`."""
+    observed = "at runtime, while the test suite ran, before your changes"
+    return render(site_document(report, observed=observed, target=target))
 
 
-def _occurrences_document(
-    occurrences: Iterable[Occurrence], header: dict[str, Any]
-) -> str:
-    """`header`, the sites in file and position order, and their cause index."""
-
-    def position(occurrence: Occurrence) -> tuple[str, int, int, str]:
-        span = occurrence.span
-        return (
-            normalise_path(occurrence.file),
-            span.line if span.line is not None else -1,
-            span.column if span.column is not None else -1,
-            span.identity(),
-        )
-
-    sites = sorted(occurrences, key=position)
-    document: dict[str, Any] = {
-        **header,
-        "count": len(sites),
-        "sites": [site.record() for site in sites],
-    }
-    causes = cause_index(sites)
-    if causes:
-        document["causes"] = causes
-    return json.dumps(document, indent=2) + "\n"
-
-
-def cause_index(occurrences: Iterable[Occurrence]) -> list[dict[str, Any]]:
-    """The sites by cause, the cause that is the only one of the most sites first.
-
-    `only_cause_of` counts the sites fixing that cause alone would remove, as far
-    as the tool listed their causes: a site with unlisted causes is not counted.
-    """
-    sites: dict[str, list[str]] = {}
-    only: Counter[str] = Counter()
-    for occurrence in occurrences:
-        keys = occurrence.causes_of()
-        for key in keys:
-            sites.setdefault(key, []).append(occurrence.location())
-        if len(keys) == 1 and not occurrence.has_unlisted_causes():
-            only[keys[0]] += 1
-    ordered = sorted(sites, key=lambda key: (-only[key], -len(sites[key]), key))
-    return [
-        {"cause": key, "only_cause_of": only[key], "sites": sites[key]}
-        for key in ordered
-    ]
+def render_previous_sites(report: InstrumentationReport) -> str:
+    """Every site after a rejected attempt, for `PREVIOUS_SITES_FILE`."""
+    observed = "by the check, after the previous attempt's change"
+    return render(site_document(report, observed=observed))
 
 
 def _render_feedback(attempt: int, previous: PreviousAttempt) -> str:
@@ -209,8 +173,7 @@ def _render_feedback(attempt: int, previous: PreviousAttempt) -> str:
         lines.append(f"Its change is in `{PREVIOUS_DIFF_FILE}`.")
         if previous.remaining is not None:
             lines.append(
-                f"The sites the check reported after it are in "
-                f"`{PREVIOUS_REMAINING_FILE}`."
+                f"The sites the check reported after it are in `{PREVIOUS_SITES_FILE}`."
             )
         lines.append(
             "Read them first. If the change is worth finishing, continue from it "
