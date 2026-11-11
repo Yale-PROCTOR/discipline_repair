@@ -11,7 +11,6 @@ from dr_agent.tools.base import (
     DisciplineTool,
     Instrumentation,
     Occurrence,
-    normalise_path,
 )
 
 if TYPE_CHECKING:
@@ -217,12 +216,34 @@ class AxmViolationOccurrence(Occurrence):
 
     @override
     def describe(self) -> str:
-        span = self.span
-        if span.line is not None and span.column is not None:
-            where = f"{normalise_path(self.file)}:{span.line}:{span.column}"
-        else:
-            where = f"{normalise_path(self.file)}@{span.identity()}"
-        return f"{where}: {self.details()}"
+        return f"{self.location()}: {self.details()}"
+
+    @override
+    def record(self) -> dict[str, Any]:
+        record = super().record()
+        # The parts of a cause the analyzer did not record are empty: left out.
+        record["causes"] = [
+            cause.model_dump(mode="json", exclude_defaults=True)
+            for cause in self.causes
+        ]
+        if not self.more_causes:
+            record.pop("more_causes", None)
+        return record
+
+    @override
+    def causes_of(self) -> tuple[str, ...]:
+        keys = (
+            f"write at {cause.by_site}"
+            if cause.by_site
+            else f"outside the field borrowed at {cause.outside}"
+            for cause in self.causes
+            if cause.by_site or cause.outside
+        )
+        return tuple(dict.fromkeys(keys))
+
+    @override
+    def has_unlisted_causes(self) -> bool:
+        return self.more_causes > 0
 
 
 _CHECK_SCRIPT = ".scripts/check_axm.sh"

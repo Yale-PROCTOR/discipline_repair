@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
-from itertools import groupby
 from pathlib import Path
+from typing import Any
 
 from dr_agent.models import GateVerdict, InstrumentationReport, RepairTarget
 from dr_agent.tools.base import Occurrence, normalise_path
@@ -14,9 +17,9 @@ PROMPTS_DIR = ".prompts"
 points to.  They exist only while the agent runs."""
 
 PROMPT_FILE = f"{PROMPTS_DIR}/prompt.md"
-OCCURRENCES_FILE = f"{PROMPTS_DIR}/occurrences.md"
+OCCURRENCES_FILE = f"{PROMPTS_DIR}/occurrences.json"
 PREVIOUS_DIFF_FILE = f"{PROMPTS_DIR}/previous/attempt.diff"
-PREVIOUS_REMAINING_FILE = f"{PROMPTS_DIR}/previous/remaining.md"
+PREVIOUS_REMAINING_FILE = f"{PROMPTS_DIR}/previous/remaining.json"
 
 
 @dataclass(frozen=True)
@@ -109,9 +112,12 @@ def _render_target(
             "",
             (
                 f"{count} occurrence{'s' if count != 1 else ''} observed at runtime "
-                f"while the test suite ran, listed in `{OCCURRENCES_FILE}`. Read it "
-                "before you start and again as you work: the list is long enough to "
-                "lose track of."
+                f"while the test suite ran, in `{OCCURRENCES_FILE}`: `sites` holds "
+                "each one with what the analysis recorded there and, when it "
+                "records causes, `causes` indexes the sites by cause, the cause that "
+                "is the only one of the most sites first. A site goes away once "
+                "every cause of it is fixed. Query the file with a script (Python's "
+                "`json` module) rather than reading it whole: it can be long."
             ),
         ]
     )
@@ -124,50 +130,65 @@ def _render_target(
 
 
 def render_occurrences(target: RepairTarget) -> str:
-    """The occurrences of a target, one per entry, for `OCCURRENCES_FILE`."""
-    lines = [
-        f"# Occurrences in `{target.file}`",
-        "",
-        "Observed at runtime while the test suite ran, before your changes.",
-        "",
-    ]
-    for occurrence in target.occurrences:
-        detail = f"- {occurrence.describe()}"
-        if occurrence.extra:
-            extras = ", ".join(
-                f"{k}={v!r}" for k, v in sorted(occurrence.extra.items())
-            )
-            detail += f" ({extras})"
-        lines.append(detail)
-    return "\n".join(lines) + "\n"
+    """The occurrences of a target, for `OCCURRENCES_FILE`."""
+    header: dict[str, Any] = {"file": normalise_path(target.file)}
+    if target.function is not None:
+        header["function"] = target.function
+    header["observed"] = "at runtime, while the test suite ran, before your changes"
+    return _occurrences_document(target.occurrences, header)
 
 
 def render_remaining(report: InstrumentationReport) -> str:
-    """Every site of a report, by file, for `PREVIOUS_REMAINING_FILE`."""
-    count = len(report.occurrences)
-    lines = [
-        "# Sites left by the previous attempt",
-        "",
-        (
-            f"{count} site{'s' if count != 1 else ''}, in every file, as the check "
-            "reported them after the previous attempt's change."
-        ),
-        "",
-    ]
+    """Every site of a report, in every file, for `PREVIOUS_REMAINING_FILE`."""
+    header = {"observed": "by the check, after the previous attempt's change"}
+    return _occurrences_document(report.occurrences, header)
 
-    def position(occurrence: Occurrence) -> tuple[str, int, int]:
+
+def _occurrences_document(
+    occurrences: Iterable[Occurrence], header: dict[str, Any]
+) -> str:
+    """`header`, the sites in file and position order, and their cause index."""
+
+    def position(occurrence: Occurrence) -> tuple[str, int, int, str]:
         span = occurrence.span
-        return normalise_path(occurrence.file), span.line or -1, span.column or -1
+        return (
+            normalise_path(occurrence.file),
+            span.line if span.line is not None else -1,
+            span.column if span.column is not None else -1,
+            span.identity(),
+        )
 
-    ordered = sorted(report.occurrences, key=position)
-    for file, occurrences in groupby(ordered, key=lambda o: position(o)[0]):
-        lines.append(f"## `{file}`")
-        lines.append("")
-        for occurrence in occurrences:
-            where = f" in `{occurrence.function}`" if occurrence.function else ""
-            lines.append(f"- {occurrence.describe()}{where}")
-        lines.append("")
-    return "\n".join(lines)
+    sites = sorted(occurrences, key=position)
+    document: dict[str, Any] = {
+        **header,
+        "count": len(sites),
+        "sites": [site.record() for site in sites],
+    }
+    causes = cause_index(sites)
+    if causes:
+        document["causes"] = causes
+    return json.dumps(document, indent=2) + "\n"
+
+
+def cause_index(occurrences: Iterable[Occurrence]) -> list[dict[str, Any]]:
+    """The sites by cause, the cause that is the only one of the most sites first.
+
+    `only_cause_of` counts the sites fixing that cause alone would remove, as far
+    as the tool listed their causes: a site with unlisted causes is not counted.
+    """
+    sites: dict[str, list[str]] = {}
+    only: Counter[str] = Counter()
+    for occurrence in occurrences:
+        keys = occurrence.causes_of()
+        for key in keys:
+            sites.setdefault(key, []).append(occurrence.location())
+        if len(keys) == 1 and not occurrence.has_unlisted_causes():
+            only[keys[0]] += 1
+    ordered = sorted(sites, key=lambda key: (-only[key], -len(sites[key]), key))
+    return [
+        {"cause": key, "only_cause_of": only[key], "sites": sites[key]}
+        for key in ordered
+    ]
 
 
 def _render_feedback(attempt: int, previous: PreviousAttempt) -> str:

@@ -115,6 +115,30 @@ class Occurrence(BaseModel):
         """Human-readable representation for LLM prompts and reports."""
         return self.span.identity()
 
+    def location(self) -> str:
+        """`file:line:column` when the span has both, else `file@<span identity>`."""
+        file = normalise_path(self.file)
+        if self.span.line is not None and self.span.column is not None:
+            return f"{file}:{self.span.line}:{self.span.column}"
+        return f"{file}@{self.span.identity()}"
+
+    def record(self) -> dict[str, Any]:
+        """The site as the agent queries it, in JSON: where it is and what the tool
+        observed there."""
+        observed = self.model_dump(
+            mode="json", exclude={"file", "span", "ordinal", "extra"}, exclude_none=True
+        )
+        return {"site": self.location(), **observed, **self.extra}
+
+    def causes_of(self) -> tuple[str, ...]:
+        """What made this site a violation, one entry per distinct cause, for tools
+        that record it; a site goes away once every cause of it is fixed."""
+        return ()
+
+    def has_unlisted_causes(self) -> bool:
+        """Whether the tool observed causes beyond `causes_of`."""
+        return False
+
 
 class DisciplineTool(abc.ABC):
     """Encapsulates tool-specific instrumentation, instructions, and scaffolding."""

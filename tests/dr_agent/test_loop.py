@@ -7,6 +7,7 @@ genuinely exercised.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -346,7 +347,7 @@ class TestRenamedBackwardMove:
         listed: list[str] = []
 
         def read_list(workspace: Path) -> None:
-            listed.append((workspace / ".prompts" / "occurrences.md").read_text())
+            listed.append((workspace / ".prompts" / "occurrences.json").read_text())
 
         run_repair(
             walking_back,
@@ -354,7 +355,7 @@ class TestRenamedBackwardMove:
             agent=FakeAgentBinary(read_list),
             tests=ScriptedTestRunner(PASSING),
         )
-        assert "offset value `-1` via `offset`" in listed[0]
+        assert json.loads(listed[0])["sites"][0]["method"] == "offset"
 
     def test_a_forward_move_from_a_base_is_accepted(
         self, walking_back: RunConfig
@@ -834,13 +835,13 @@ class TestEvidence:
         )
         first, second = given
         assert first == {}
-        assert sorted(second) == ["attempt.diff", "remaining.md"]
+        assert sorted(second) == ["attempt.diff", "remaining.json"]
         assert "+// try 1" in second["attempt.diff"]
-        assert "2 sites, in every file" in second["remaining.md"]
+        assert json.loads(second["remaining.json"])["count"] == 2
         # The retry starts from the code before the rejected attempt.
         assert sources == ["// original\n", "// original\n"]
         kept = sorted((tmp_path / "artifacts").glob("iterations/02-*/previous/*"))
-        assert [path.name for path in kept] == ["attempt.diff", "remaining.md"]
+        assert [path.name for path in kept] == ["attempt.diff", "remaining.json"]
 
     def test_the_occurrences_file_exists_only_while_the_agent_runs(
         self, config: RunConfig, tmp_path: Path
@@ -851,7 +852,7 @@ class TestEvidence:
 
         def look(workspace: Path) -> None:
             workspaces.append(workspace)
-            seen.append((workspace / ".prompts" / "occurrences.md").is_file())
+            seen.append((workspace / ".prompts" / "occurrences.json").is_file())
 
         run_repair(
             config.model_copy(update={"max_attempts_per_target": 1}),
@@ -862,7 +863,7 @@ class TestEvidence:
         )
         assert seen == [True]
         assert not (workspaces[0] / ".prompts").exists()
-        kept = list((tmp_path / "artifacts").glob("iterations/*/occurrences.md"))
+        kept = list((tmp_path / "artifacts").glob("iterations/*/occurrences.json"))
         assert len(kept) == 1
 
     @pytest.mark.parametrize(("stderr", "kept"), [("boom\n", True), ("", False)])

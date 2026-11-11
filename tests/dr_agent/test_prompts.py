@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from dr_agent.models import (
@@ -21,6 +22,7 @@ from dr_agent.prompts import (
     render_remaining,
     render_repair_prompt,
 )
+from dr_agent.tools.axm_violation.discipline import AxmCause, AxmViolationOccurrence
 from dr_agent.tools.base import Span
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
 
@@ -49,14 +51,24 @@ def test_render_prompt_basic(tmp_path: Path) -> None:
     assert f"Workspace: `{tmp_path}`" in prompt
     assert "Function: `cp_block`" in prompt
     assert "1 occurrence observed at runtime" in prompt
-    assert "`.prompts/occurrences.md`" in prompt
+    assert "`.prompts/occurrences.json`" in prompt
     assert "line=494" not in prompt
     assert "## Verification Tools:" not in prompt
     assert "reports what remains" not in prompt
-    assert (
-        "line=494,column=27 -- offset value `-1` (pointer='dst')"
-        in render_occurrences(target)
-    )
+    assert json.loads(render_occurrences(target)) == {
+        "file": "src/lib.rs",
+        "function": "cp_block",
+        "observed": "at runtime, while the test suite ran, before your changes",
+        "count": 1,
+        "sites": [
+            {
+                "site": "src/lib.rs:494:27",
+                "function": "cp_block",
+                "value": -1,
+                "pointer": "dst",
+            }
+        ],
+    }
 
 
 def test_render_prompt_with_verification_scripts(tmp_path: Path) -> None:
@@ -180,9 +192,14 @@ def test_remaining_sites_are_listed_by_file_in_order() -> None:
             )
         )
     )
-    assert "3 sites, in every file" in text
-    a, b = text.index("## `src/a.rs`"), text.index("## `src/b.rs`")
-    assert a < text.index("line=4,") < text.index("line=20,") < b
+    document = json.loads(text)
+    assert document["count"] == 3
+    assert [site["site"] for site in document["sites"]] == [
+        "src/a.rs:4:5",
+        "src/a.rs:20:5",
+        "src/b.rs:9:5",
+    ]
+    assert "causes" not in document
 
 
 def _file_target(*functions: str | None) -> RepairTarget:
@@ -233,4 +250,67 @@ def test_the_prompt_stays_short_however_many_occurrences_there_are(
     assert "500 occurrences observed at runtime" in prompt
     assert "`.scripts/check.sh` reports what remains" in prompt
     assert len(prompt) < 2000
-    assert render_occurrences(target).count("\n- ") == 500
+    assert len(json.loads(render_occurrences(target))["sites"]) == 500
+
+
+def _axm(line: int, *causes: AxmCause, more: int = 0) -> AxmViolationOccurrence:
+    return AxmViolationOccurrence(
+        file=Path("src/report.rs"),
+        span=Span(line=line, column=9),
+        function="total",
+        causes=causes,
+        more_causes=more,
+    )
+
+
+WRITE_19 = AxmCause(by_site="src/model.rs:19:5", pointer="item")
+WRITE_95 = AxmCause(by_site="src/model.rs:95:9", hit_site="src/model.rs:91:9")
+OUTSIDE_46 = AxmCause(outside="src/model.rs:46:23")
+
+
+def test_the_cause_index_puts_the_cause_with_most_sole_sites_first() -> None:
+    """A site goes away once every cause of it is fixed: `only_cause_of` counts
+    those one fix removes, and a site with unlisted causes is never one of them."""
+    document = json.loads(
+        render_remaining(
+            InstrumentationReport(
+                occurrences=(
+                    _axm(8, WRITE_95, WRITE_95),  # one distinct cause
+                    _axm(19, WRITE_19),
+                    _axm(20, WRITE_19, more=1),
+                    _axm(31, WRITE_19, OUTSIDE_46),
+                    _axm(42, OUTSIDE_46),
+                    _axm(53, OUTSIDE_46),
+                )
+            )
+        )
+    )
+    assert document["causes"] == [
+        {
+            "cause": "outside the field borrowed at src/model.rs:46:23",
+            "only_cause_of": 2,
+            "sites": ["src/report.rs:31:9", "src/report.rs:42:9", "src/report.rs:53:9"],
+        },
+        {
+            "cause": "write at src/model.rs:19:5",
+            "only_cause_of": 1,
+            "sites": ["src/report.rs:19:9", "src/report.rs:20:9", "src/report.rs:31:9"],
+        },
+        {
+            "cause": "write at src/model.rs:95:9",
+            "only_cause_of": 1,
+            "sites": ["src/report.rs:8:9"],
+        },
+    ]
+
+
+def test_an_axm_site_keeps_only_what_the_analyzer_recorded() -> None:
+    record = _axm(20, WRITE_19, more=2).record()
+    assert record == {
+        "site": "src/report.rs:20:9",
+        "function": "total",
+        "access": "read",
+        "causes": [{"by_site": "src/model.rs:19:5", "pointer": "item"}],
+        "more_causes": 2,
+    }
+    assert "more_causes" not in _axm(20, WRITE_19).record()
