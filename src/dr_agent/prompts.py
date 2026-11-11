@@ -138,10 +138,11 @@ def _render_target(
             (
                 f"{_sites(count)} of this target, of {total} in the project, observed "
                 "at runtime while the test suite ran. Every site of the project is in "
-                f"`{SITES_FILE}`: `target` names this target and its sites, and "
-                "`sites` holds each site with what the analysis recorded there. Query "
-                "the file with a script (Python's `json` module) rather than reading "
-                "it whole: it can be long."
+                f"`{SITES_FILE}`: `target` names this target and its sites, `count` "
+                "counts all of them, and `sites`, last, holds each site with what the "
+                "analysis recorded there; the tool's own fields, described above, "
+                "come before it. Query the file with a script (Python's `json` "
+                "module) rather than reading it whole: it can be long."
             ),
             "",
             (

@@ -25,18 +25,21 @@ def site_document(
     target: RepairTarget | None = None,
 ) -> dict[str, Any]:
     """`observed` says when the sites were seen; `target` names the attempt's
-    target and its sites among them, without filtering the others out."""
+    target and its sites among them, without filtering the others out.
+
+    The short parts come first and `sites` last, so a reader that takes only the
+    top of the file still gets the target, the count and the cause index."""
     sites = sorted(report.occurrences, key=position)
     document: dict[str, Any] = {"observed": observed}
     if target is not None:
         document["target"] = _target(target)
     document["count"] = len(sites)
-    document["sites"] = [site.record() for site in sites]
     causes = cause_index(sites)
     if causes:
         document["causes"] = causes
     if report.concealed:
         document["hidden"] = [site.record() for site in report.concealed]
+    document["sites"] = [site.record() for site in sites]
     return document
 
 
