@@ -56,9 +56,11 @@ not record is left out. Up to three causes are listed per site and `more_causes`
 counts the rest, which mostly differ only in the pointers.
 
 `causes`, at the top level of the file, indexes every cause of every site by where it
-is fixed, the cause that is the only one of the most sites first. A site goes away
-once every cause of it is fixed. `hidden` lists the places the analysis cannot see
-through (see the constraints).
+is fixed, the cause that is the only one of the most sites first. Each entry has
+`cause` (its name: the write or field and its location), `only_cause_of` (how many
+sites fixing it alone removes) and `sites` (the locations of all the sites it is a
+cause of). A site goes away once every cause of it is fixed. `hidden` lists the places
+the analysis cannot see through (see the constraints).
 
 ## Repairing
 
