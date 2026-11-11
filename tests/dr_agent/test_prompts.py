@@ -265,6 +265,7 @@ def test_the_site_list_covers_the_whole_project_and_names_the_target(
     )
     assert "1 site of this target, of 2 in the project" in prompt
     assert "accepted when it leaves fewer than 2 sites" in prompt
+    assert "is then judged on the files as they are" in prompt
     # Tool-neutral: what only some tools record is explained by their instructions.
     assert "`causes`" not in prompt
     assert "`hidden`" not in prompt
@@ -361,7 +362,7 @@ def test_a_cause_target_names_its_cause_and_what_fixing_it_removes(
         guidance="## Working on a cause\n",
     )
     assert f"Cause: `{write}`\n" in prompt
-    assert f"File: `{tmp_path}/src/model.rs` (where the cause is)" in prompt
+    assert f"File: `{tmp_path}/src/model.rs` (where the cause is reported)" in prompt
     assert (
         "As far as the analysis shows, fixing it removes 1 of the 2 sites it is a "
         "cause of; the others have more causes." in prompt

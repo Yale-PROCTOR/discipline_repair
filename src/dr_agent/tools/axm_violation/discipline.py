@@ -25,77 +25,126 @@ _AXM_VIOLATION_INSTRUCTIONS = """\
 
 Rust references require upholding the aliasing XOR mutation invariant: data may either
 have multiple shared readers (`&T`) or a single exclusive writer (`&mut T`), but never
-both concurrently.
+both concurrently. Translated C code often keeps several raw pointers to the same memory
+and writes through one of them while another is used later. The dynamic analysis
+reports where that happens.
 
-In translated C code, raw pointers often alias each other while performing interleaved
-writes. When an invalidated pointer is subsequently dereferenced (read or written),
-or a pointer obtained from a struct field is used outside that field, the dynamic
-analysis flags an AXM violation.
+## What the analysis checks
+
+It follows every pointer the program makes and remembers what it was made from:
+- a copy (`q = p`), an offset or cast of `p`, a pointer to one of its fields
+  (`&raw mut (*p).f`), and a pointer a call returns from `p` are each a new pointer
+  made from `p`;
+- storing `p` in memory (a struct field, an array element) makes a new pointer there,
+  made from `p` and named after it (`<temp>`, with `_from`, when the stored value
+  was a temporary, such as a cast `p as *mut T`); reading it back
+  (`q = (*list).head`) makes `q` from the stored one.
+"Made from" carries through: a pointer made from `q`, where `q` was made from `p`, is
+made from `p` too.
+
+The rule: a write through a pointer `w` invalidates every other pointer that covers
+the bytes it writes (see below), with one exception: `w` itself and the pointers `w`
+was made from stay valid. The pointers made from `w` that cover those bytes are
+invalidated too, for example a copy of `w` already stored in a struct. Reads
+invalidate nothing. An invalidated pointer stays invalid, and so does any pointer made
+from it afterwards. Using one is a violation, even much later and in another call (the
+analysis spans the whole test run); a write through one is that violation and
+invalidates nothing else.
+
+So each pointer has its own validity. An access through `x` is a violation in two
+cases only: a write since `x` was made covered bytes `x` covers (and did not go
+through `x` or a pointer made from `x`), or `x` was made from a pointer that was
+already invalid then. `x` does not become invalid just because the pointer it was
+made from does later.
+
+Which bytes a pointer covers: a pointer to one field (`&mut (*p).f`,
+`&raw mut (*p).f`) covers only that field. Writes to other fields leave it valid, and
+using it outside the field is a violation too. Any other pointer covers the whole
+object. So a write to a field, through any pointer, invalidates the whole-object
+pointers to that object and the pointers to that field (but not the writing pointer
+or the pointers that one was made from); pointers into one array conflict whatever
+elements they touch.
+
+The usual case in translated C: a pointer is stored (into a list, a tree, an output
+parameter), the code goes on writing through the local it was stored from, and that
+invalidates the stored copy; the next access that reads it from the structure is the
+violation. An object stored in several places (a list's `head` and `tail`, a parent's
+link and a cache) has one copy per place, and a write through any one of them
+invalidates the others.
 
 ## Reading a site
 
-Each entry of `sites` is one place where an invalid access happened: `site` is its
-location (`file:line:column`), `function` the function it is in, `access` whether it
-read or wrote, and `causes` why the pointer it went through was invalid, one object
-per cause:
-- `by_site` is the write that invalidated the pointer, and `by_pointer` the pointer
-  that write went through; `pointer` is the pointer accessed at the site.
-- Each pointer's `_site` is where it got its value: an assignment, the call that
-  passed it, or, for a pointer whose origin the analysis could not follow (e.g. one
-  from C code), its first use. A temporary is named `<...>`, and its `_from` names
-  the pointer it was computed from.
-- `hit` (with `hit_site`, `hit_from`) names the pointer the accessed one was obtained
-  from, when the write invalidated that one rather than the accessed pointer itself.
-- `outside`, instead of a write: the pointer was obtained from a struct field at that
-  location, and the access reaches memory outside that field (a header before it,
-  the struct around it, or the next fields used as an array), which a reference to
-  the field cannot do.
+Each entry of `sites` is one violation: `site` is where the invalidated pointer was
+used (`file:line:column`), `function` the function it is in, `access` whether it read
+or wrote, and `causes` why the pointer was invalid, one object per cause:
+- `pointer` is the pointer used at the site, `by_site` the write that invalidated it,
+  and `by_pointer` the pointer that write went through. Storing a pointer is a write
+  too, to the memory it is stored in, so one location can be both where a copy was
+  stored and the write of another cause.
+- Each pointer's `_site` is where it was made: an assignment, a read from memory, the
+  call that passed it, or, for a pointer whose origin the analysis could not follow
+  (e.g. one from C code), its first use. A temporary is named `<...>`, and its `_from`
+  names the pointer it was computed from.
+- `hit` (with `hit_site`, `hit_from`) is set when the write invalidated a pointer the
+  used one was made from, rather than the used one itself: typically a copy stored in
+  memory, located where it was stored, while `pointer_site` is where it was read back.
+- `outside`, instead of a write: the pointer was made for one field at that location,
+  and the access reaches memory outside that field (a header before it, the struct
+  around it, or the next fields used as an array), which a reference to the field
+  cannot do.
 
 These locations can be in other functions than the access. A part the analysis did
-not record is left out. Up to three causes are listed per site and `more_causes`
-counts the rest, which mostly differ only in the pointers.
+not record is left out, and so is a key with nothing in it, anywhere in the file: no
+`hidden` means nothing is hidden. A site lists up to three cause objects, one per pair
+of pointers as made at their `_site`s (a variable assigned in several places appears
+once per assignment), and `more_causes` counts the rest.
 
-`causes`, at the top level of the file, indexes every cause of every site by where it
-is fixed, the cause that is the only one of the most sites first. Each entry has
-`cause` (its name: the write or field and its location), `only_cause_of` (how many
-sites fixing it alone removes) and `sites` (the locations of all the sites it is a
-cause of). A site goes away once every cause of it is fixed. `hidden` lists the places
-the analysis cannot see through (see the constraints).
+`causes`, at the top level of the file, groups them: one entry per write (or field),
+whatever the pointers, sorted by `only_cause_of`, highest first. `cause` names it:
+`write at <by_site>`, or `outside the field borrowed at <outside>`. `only_cause_of`
+counts the sites fixing it alone removes, and `sites` lists the locations of all the
+sites it is a cause of. A site goes away once every cause of it is fixed. So a site's
+cause objects that belong to a cause are those whose `by_site` (or `outside`) is that
+cause's location; `target` names the target's causes this way. `hidden` lists the
+places the analysis cannot see through (see the constraints), and `observed` says when
+the sites were observed.
+
+The check (`.scripts/check_axm.sh`) runs the analysis: it builds the crate and runs the
+test suite under it, but does not tell whether the tests pass. It prints the count
+against the start of the attempt, the causes gone and new, and the causes now; every
+site goes to `.prompts/check.json`, in the same form as `.prompts/sites.json`.
 
 ## Repairing
 
-Goal: after the repair, while an object is written through one pointer, no other
-pointer to it is in use; pointers that only read may coexist. A violation means two
-pointers to the same memory were live together while one of them wrote; the repair
-removes that overlap without changing behaviour. Reason from the code at the
-locations an occurrence names: where each pointer got its value, and where the write
-is.
+Change the code so that the rule above holds for every access, with the same
+behaviour. A cause is located at the write that invalidated the pointer, but the
+change usually belongs elsewhere: where the pointers were made or stored (the `_site`
+locations), or in the order of the writes and uses. Moving the write to another line
+while it still comes after the copies are made only moves the cause.
 
-How the analysis judges a repair: a pointer obtained from another (by an offset, a
-cast, a copy, or a call that returns it) counts as the same borrow, so it overlaps
-its source and its siblings even when they touch different elements. So does a
-pointer stored in memory (a struct field, an array element) and read back: it is the
-pointer that was stored, and an occurrence locates it where it was stored. Pointers
-to different objects never overlap; within one object, only distinct struct fields
-are told apart. A repair that still writes through one such pointer while another is
-in use is reported again.
-
-Some repairs that have worked for code like this, if one fits:
-- Derive every access from one pointer, computing positions from it, rather than
-  keeping a pointer per part or per role.
-- End the use of one pointer before the other is written through: finish the writes
-  first, or take the pointer again afterwards.
-- Where copies of one pointer are stored in several places, write through the copy
-  that later accesses read, reached through where it is stored, rather than through
-  another copy.
-- Change what is borrowed: point to the whole object rather than one field to reach
-  the others; turn consecutive fields used as an array into an array.
-They are examples, not rules: check that one fits the code before applying it, and any
-repair that reaches the goal and keeps behaviour is fine. A sign that it does not fit:
-the change needs code whose only purpose is to choose which pointer an access goes
-through (comparing pointer values, searching for a copy, special cases for where an
-object happens to be stored). Then look for another repair rather than making the code
-fit this one.
+Repairs, in the order to try them; keep the first that fits and lowers the count:
+1. Reorder: make the writes before the pointer is copied or stored; or, after the
+   write, take the pointer again instead of using one made before the write: read it
+   back from where it is stored, or store it again from the pointer written through.
+2. Write through the copy of the same object that the later accesses read back, or a
+   pointer made from it, rather than through the pointer it was made from or through
+   another copy.
+   Where an object is stored in several places, store the other copies again from the
+   one written through, or keep a single stored copy.
+3. One pointer: derive every access from one pointer, computing positions from it,
+   rather than keeping several pointers into the same object and writing through
+   them.
+4. Borrow only what is written: a pointer to the one field a write needs, which writes
+   to other fields leave valid.
+5. Borrow what is reached: a pointer to the whole object rather than to one field when
+   the code reaches the other fields from it; consecutive fields used as an array
+   become an array.
+These are the common shapes, not rules: check that one fits the code before applying
+it, and any repair that makes the rule hold and keeps behaviour is fine. A sign that
+it does not fit: the change needs code whose only purpose is to choose which pointer
+an access goes through (comparing pointer values, searching for a copy, special cases
+for where an object happens to be stored). Then try the next one rather than making
+the code fit this one.
 
 A clean check and passing tests are necessary, not sufficient: the tests do not
 exercise every path. Aim for the repair a reviewer would accept:
@@ -116,7 +165,8 @@ Before finishing, read your whole change once more against these points.
 
 - Work only inside the workspace named below. Nothing else on the machine is yours
   to read or change: not a copy of this project, nor the sources of the analysis,
-  the check script's tooling or the tests.
+  the check script's tooling, or the test harness and its test inputs outside the
+  workspace. Run the scripts you are given; read the workspace's own code.
 - Preserve observable behaviour exactly. The test suite must still pass.
 - Do not hide a pointer from the analysis, e.g. by making it from an integer
   (`p as usize as *mut T`, a transmute): what is reached through it is no longer
@@ -126,7 +176,7 @@ Before finishing, read your whole change once more against these points.
   function: those are the crate's fixed API. Keep the layout of `#[repr(C)]` types
   that exported functions use.
 - Keep the change scoped to the target below and to the code at the locations its
-  sites name: where each pointer got its value and where the invalidating
+  sites name: where each pointer was made and where the invalidating
   write is, and to what those changes require to compile and keep behaviour: the
   declaration of a struct or parameter you change, and its other uses. These can be
   in other functions or files than the target; change them when that is where the
@@ -292,15 +342,21 @@ _CAUSE_GUIDANCE = """\
 ## Working on a cause
 
 The target is a cause: its sites go away when it is fixed, wherever they are. Start
-from the pointer accessed at its sites and where it got its value (the `_site`
-locations in their `causes`, in `{sites}`); for a write, also where the
-writing pointer got its value. Follow a pointer into the caller when it was passed
-in, and fix the overlap where it starts.
+from the pointer used at its sites and where it was made: the `_site` locations of
+the cause objects whose `by_site` (or `outside`) is the target's location, in
+`{sites}`; for a write, also where the writing pointer was made. Follow a pointer
+into the caller when it was passed in, and fix the overlap where it starts. The other
+causes of the target's sites are in scope too: fixing them is what removes the sites
+this cause shares with them.
 
-Then run the check. If the count did not drop and the summary shows this target's
-cause gone but a new cause on the same sites, the analysis had reported only the
-first thing that invalidated the pointer; the next one is now visible. Fix it too,
-in this attempt: the target is done when its sites are gone, not when its cause moved.
+Work in this order: first a repair that lowers the count (the repairs above, in their
+order), then run the check. Once it reports fewer sites than at the start, the
+attempt would be accepted: improve on it only from there, and undo a further change
+that leaves more sites than the fewest the check has reported in this attempt.
+If the count did not drop and the summary shows this target's cause gone but a new
+cause on the same sites, the analysis had reported only the first write that
+invalidated the pointer; the next one is now visible: fix it too. When the count did
+drop, fixing such a new cause is an improvement, not a requirement.
 """
 
 _CHECK_SCRIPT = ".scripts/check_axm.sh"

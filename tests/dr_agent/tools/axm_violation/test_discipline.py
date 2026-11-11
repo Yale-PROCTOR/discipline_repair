@@ -200,13 +200,14 @@ def test_axm_violation_tool_conforms_to_protocol() -> None:
 def test_the_instructions_state_the_goal_and_how_repairs_are_judged() -> None:
     """The repairs listed are examples; the goal and the analysis's rules are not."""
     instructions = AxmViolationTool(DummyInstrumentation()).instructions
-    assert "pointers that only read may coexist" in instructions
-    assert "counts as the same borrow" in instructions
-    assert "They are examples, not rules" in instructions
-    assert "choose which pointer an access goes\nthrough" in instructions
-    assert "stored in memory (a struct field, an array element) and read back" in (
-        instructions
-    )
+    assert "An access through `x` is a violation in two\ncases only" in instructions
+    assert "So each pointer has its own validity" in instructions
+    assert "`w` itself and the pointers `w`\nwas made from stay valid" in instructions
+    assert '"Made from" carries through' in instructions
+    assert "Reads\ninvalidate nothing" in instructions
+    assert "These are the common shapes, not rules" in instructions
+    assert "choose which pointer\nan access goes through" in instructions
+    assert "storing `p` in memory (a struct field, an array element)" in instructions
     assert "Do not hide a pointer from the analysis" in instructions
 
 
@@ -335,7 +336,10 @@ class TestCauseTargets:
         tool = AxmViolationTool(DummyInstrumentation())
         report = InstrumentationReport(occurrences=(_site(1, WRITE_A),))
         (target,) = tool.targets(report, scope="cause")
-        assert "## Working on a cause" in tool.target_guidance(target)
+        guidance = tool.target_guidance(target)
+        assert "## Working on a cause" in guidance
+        assert "first a repair that lowers the count" in guidance
+        assert "an improvement, not a requirement" in guidance
         plain = RepairTarget(
             file=Path("src/report.rs"), function="f", occurrences=report.occurrences
         )

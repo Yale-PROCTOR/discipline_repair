@@ -102,9 +102,12 @@ def render_repair_prompt(
         body.append(
             "## Verification Tools:\n"
             "To test your changes and verify behavior at any time, run:\n"
-            "```bash\n" + "\n".join(tools_lines) + "\n```\n"
-            "Iterate on your changes until tests pass and issues are "
-            "resolved before finishing."
+            "```bash\n"
+            + "\n".join(tools_lines)
+            + "\n```\n"
+            + "Paths are relative to the workspace. Iterate until the tests pass and "
+            "the check reports fewer sites than at the start; then improve on it "
+            "if you can."
         )
 
     sections.append("\n\n".join(body))
@@ -147,7 +150,9 @@ def _render_target(
             "",
             (
                 "The attempt is judged on the whole project: it is accepted when it "
-                f"leaves fewer than {total} sites, builds and passes the tests."
+                f"leaves fewer than {total} sites, builds and passes the tests. It "
+                "can be stopped at any point and is then judged on the files as they "
+                "are: reach a state that would be accepted first, then improve on it."
             ),
         ]
     )
@@ -163,9 +168,9 @@ def _render_causes(target: RepairTarget, workspace: Path) -> list[str]:
     """`Cause:`, where it is, and the sites fixing it removes."""
     one = len(target.causes) == 1
     title, where, pronoun, of = (
-        ("Cause", "the cause is", "it", "it is a cause of")
+        ("Cause", "the cause is reported", "it", "it is a cause of")
         if one
-        else ("Causes", "the first cause is", "them", "they are causes of")
+        else ("Causes", "the first cause is reported", "them", "they are causes of")
     )
     removed, count = target.removed_by_causes(), len(target.occurrences)
     if removed == count:
