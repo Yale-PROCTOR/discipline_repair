@@ -90,8 +90,12 @@ Some repairs that have worked for code like this, if one fits:
   another copy.
 - Change what is borrowed: point to the whole object rather than one field to reach
   the others; turn consecutive fields used as an array into an array.
-They are not the only ones; any repair that reaches the goal and keeps behaviour is
-fine.
+They are examples, not rules: check that one fits the code before applying it, and any
+repair that reaches the goal and keeps behaviour is fine. A sign that it does not fit:
+the change needs code whose only purpose is to choose which pointer an access goes
+through (comparing pointer values, searching for a copy, special cases for where an
+object happens to be stored). Then look for another repair rather than making the code
+fit this one.
 
 A clean check and passing tests are necessary, not sufficient: the tests do not
 exercise every path. Aim for the repair a reviewer would accept:
