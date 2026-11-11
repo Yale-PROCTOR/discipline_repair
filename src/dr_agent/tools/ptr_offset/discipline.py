@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
-from dr_agent.tools.base import DisciplineTool, Instrumentation, Occurrence
+from dr_agent.tools.base import (
+    DisciplineTool,
+    Instrumentation,
+    Occurrence,
+    check_script,
+)
 
 if TYPE_CHECKING:
     from dr_agent.models import InstrumentationReport
@@ -71,7 +76,7 @@ class PtrOffsetOccurrence(Occurrence):
     @override
     def describe(self) -> str:
         via = f" via `{self.method}`" if self.method else ""
-        return f"{self.span.identity()} -- offset value `{self.value}`{via}"
+        return f"{self.location()}: offset value `{self.value}`{via}"
 
 
 _CHECK_SCRIPT = ".scripts/check_offsets.sh"
@@ -104,22 +109,11 @@ class PtrOffsetTool(DisciplineTool):
         script_path = workspace / _CHECK_SCRIPT
         script_path.parent.mkdir(parents=True, exist_ok=True)
         flags = "" if self.debuginfo else " --no-debuginfo"
-        content = f"""\
-#!/usr/bin/env bash
-set -euo pipefail
-SCRIPT_DIR="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
-PROJECT_DIR="$(realpath "$SCRIPT_DIR/..")"
-DR_AGENT_REPO="${{PROCTOR_DR_AGENT_ROOT:-{repo_root}}}"
-
-exec uv run --directory "$DR_AGENT_REPO" \\
-    ptr-offset-analyzer --rust-project "$PROJECT_DIR"{flags} "$@"
-"""
+        content = check_script("ptr-offset-analyzer", repo_root=repo_root, flags=flags)
         script_path.write_text(content, encoding="utf-8")
         script_path.chmod(0o755)
 
     @override
     def verification_command(self, target: Any) -> str | None:
-        cmd = _CHECK_SCRIPT
-        if getattr(target, "function", None):
-            cmd += f" --function {target.function}"
-        return cmd
+        del target  # the check covers the whole project, as the gate does
+        return _CHECK_SCRIPT

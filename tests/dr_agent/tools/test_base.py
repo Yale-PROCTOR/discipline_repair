@@ -5,10 +5,14 @@ from typing import Any, override
 
 from dr_agent.models import InstrumentationReport
 from dr_agent.tools.base import (
+    CHECK_LOG_FILE,
+    CHECK_SITES_FILE,
+    SITES_FILE,
     DisciplineTool,
     Instrumentation,
     Occurrence,
     Span,
+    check_script,
     normalise_path,
 )
 
@@ -151,3 +155,13 @@ def test_instrumentation_subclasses() -> None:
     inst: Instrumentation = SimpleInstrumentation()
     assert inst.name == "simple"
     assert inst.report(Path()).is_clean
+
+
+def test_the_check_script_compares_against_the_start_and_keeps_the_rest() -> None:
+    """The agent reads in the script where each output goes."""
+    script = check_script("axm-violation-analyzer", repo_root=Path("/repo"))
+    assert "axm-violation-analyzer --rust-project" in script
+    assert f'--since "$PROJECT_DIR/{SITES_FILE}"' in script
+    assert f'--sites "$PROJECT_DIR/{CHECK_SITES_FILE}"' in script
+    assert f'--log-file "$PROJECT_DIR/{CHECK_LOG_FILE}"' in script
+    assert "--function" not in script

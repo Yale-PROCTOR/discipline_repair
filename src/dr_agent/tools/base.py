@@ -140,6 +140,37 @@ class Occurrence(BaseModel):
         return False
 
 
+PROMPTS_DIR = ".prompts"
+"""Where the files of one attempt live in the workspace: the prompt, what it points
+to, and what the check writes.  They exist only while the agent runs."""
+
+SITES_FILE = f"{PROMPTS_DIR}/sites.json"
+"""The sites at the start of the attempt, which the check compares against."""
+CHECK_SITES_FILE = f"{PROMPTS_DIR}/check.json"
+CHECK_LOG_FILE = f"{PROMPTS_DIR}/check.log"
+
+
+def check_script(command: str, *, repo_root: Path, flags: str = "") -> str:
+    """The agent's check: `command` (an analyzer command) on the workspace, a
+    summary against the start of the attempt on stdout."""
+    return f"""\
+#!/usr/bin/env bash
+# Runs the analysis on this workspace. Prints a summary against the start of the
+# attempt ({SITES_FILE}); every site goes to {CHECK_SITES_FILE},
+# the analyzer's log to {CHECK_LOG_FILE}.
+set -euo pipefail
+SCRIPT_DIR="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
+PROJECT_DIR="$(realpath "$SCRIPT_DIR/..")"
+DR_AGENT_REPO="${{PROCTOR_DR_AGENT_ROOT:-{repo_root}}}"
+
+exec uv run --directory "$DR_AGENT_REPO" \\
+    {command} --rust-project "$PROJECT_DIR"{flags} \\
+    --since "$PROJECT_DIR/{SITES_FILE}" \\
+    --sites "$PROJECT_DIR/{CHECK_SITES_FILE}" \\
+    --log-file "$PROJECT_DIR/{CHECK_LOG_FILE}" "$@"
+"""
+
+
 class DisciplineTool(abc.ABC):
     """Encapsulates tool-specific instrumentation, instructions, and scaffolding."""
 

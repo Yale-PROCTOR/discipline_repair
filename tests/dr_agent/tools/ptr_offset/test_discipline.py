@@ -29,7 +29,7 @@ def test_ptr_offset_occurrence_requires_value() -> None:
         file=Path("src/lib.rs"), span=Span(line=81, column=12), value=-558
     )
     assert occ.value == -558
-    assert occ.describe() == "line=81,column=12 -- offset value `-558`"
+    assert occ.describe() == "src/lib.rs:81:12: offset value `-558`"
 
 
 def test_ptr_offset_occurrence_names_its_method() -> None:
@@ -39,7 +39,7 @@ def test_ptr_offset_occurrence_names_its_method() -> None:
         value=-4,
         method="byte_sub",
     )
-    assert occ.describe() == "line=81,column=12 -- offset value `-4` via `byte_sub`"
+    assert occ.describe() == "src/lib.rs:81:12: offset value `-4` via `byte_sub`"
 
 
 def test_renaming_the_method_keeps_the_site() -> None:
@@ -97,10 +97,8 @@ def test_ptr_offset_tool_verification_command() -> None:
         function="dequantize",
         occurrences=(),
     )
-    assert (
-        tool.verification_command(target_with_fn)
-        == ".scripts/check_offsets.sh --function dequantize"
-    )
+    # The whole project, as the gate counts it: no --function.
+    assert tool.verification_command(target_with_fn) == ".scripts/check_offsets.sh"
 
     target_without_fn = RepairTarget(
         file=Path("src/lib.rs"),

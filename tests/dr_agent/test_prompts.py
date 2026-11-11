@@ -264,6 +264,9 @@ def test_the_site_list_covers_the_whole_project_and_names_the_target(
     )
     assert "1 site of this target, of 2 in the project" in prompt
     assert "accepted when it leaves fewer than 2 sites" in prompt
+    # Tool-neutral: what only some tools record is explained by their instructions.
+    assert "`causes`" not in prompt
+    assert "`hidden`" not in prompt
     document = json.loads(render_sites(_whole(target, elsewhere), target))
     assert document["count"] == 2
     assert document["target"] == {"file": "src/lib.rs", "sites": ["src/lib.rs:10:1"]}

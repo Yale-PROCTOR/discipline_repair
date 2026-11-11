@@ -11,6 +11,7 @@ from dr_agent.tools.base import (
     DisciplineTool,
     Instrumentation,
     Occurrence,
+    check_script,
 )
 
 if TYPE_CHECKING:
@@ -49,8 +50,12 @@ per cause:
 
 These locations can be in other functions than the access. A part the analysis did
 not record is left out. Up to three causes are listed per site and `more_causes`
-counts the rest, which mostly differ only in the pointers; `causes` at the top level
-indexes every cause of every site by where it is fixed.
+counts the rest, which mostly differ only in the pointers.
+
+`causes`, at the top level of the file, indexes every cause of every site by where it
+is fixed, the cause that is the only one of the most sites first. A site goes away
+once every cause of it is fixed. `hidden` lists the places the analysis cannot see
+through (see the constraints).
 
 ## Repairing
 
@@ -101,8 +106,8 @@ Before finishing, read your whole change once more against these points.
 - Preserve observable behaviour exactly. The test suite must still pass.
 - Do not hide a pointer from the analysis, e.g. by making it from an integer
   (`p as usize as *mut T`, a transmute): what is reached through it is no longer
-  checked, so such a repair is rejected. The site lists name these places under
-  `hidden`.
+  checked, so an attempt that adds one is rejected. The site lists name these
+  places under `hidden`.
 - Do not change the signature of any exported (`#[no_mangle] pub extern "C"`)
   function: those are the crate's fixed API. Keep the layout of `#[repr(C)]` types
   that exported functions use.
@@ -299,22 +304,13 @@ class AxmViolationTool(DisciplineTool):
         script_path = workspace / _CHECK_SCRIPT
         script_path.parent.mkdir(parents=True, exist_ok=True)
         flags = "" if self.debuginfo else " --no-debuginfo"
-        content = f"""\
-#!/usr/bin/env bash
-set -euo pipefail
-SCRIPT_DIR="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
-PROJECT_DIR="$(realpath "$SCRIPT_DIR/..")"
-DR_AGENT_REPO="${{PROCTOR_DR_AGENT_ROOT:-{repo_root}}}"
-
-exec uv run --directory "$DR_AGENT_REPO" \\
-    axm-violation-analyzer --rust-project "$PROJECT_DIR"{flags} "$@"
-"""
+        content = check_script(
+            "axm-violation-analyzer", repo_root=repo_root, flags=flags
+        )
         script_path.write_text(content, encoding="utf-8")
         script_path.chmod(0o755)
 
     @override
     def verification_command(self, target: Any) -> str | None:
-        cmd = _CHECK_SCRIPT
-        if getattr(target, "function", None):
-            cmd += f" --function {target.function}"
-        return cmd
+        del target  # the check covers the whole project, as the gate does
+        return _CHECK_SCRIPT

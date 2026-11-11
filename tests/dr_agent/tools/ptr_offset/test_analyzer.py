@@ -17,13 +17,13 @@ import pytest
 import dr_agent.tools.ptr_offset.analyzer as analyzer_mod
 from dr_agent.command import CommandResult
 from dr_agent.instrument import InstrumentationError
+from dr_agent.tools import cli
 from dr_agent.tools.ptr_offset.analyzer import (
     LOG_NAME,
     WORK_DIRNAME,
     PtrOffsetAnalyzer,
     build_report,
     enclosing_function,
-    format_report,
     parse_log,
 )
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
@@ -443,16 +443,15 @@ class TestCli:
     def test_cli_outputs_json_to_stdout(
         self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        exit_code = analyzer_mod.main(["--rust-project", str(project), "--json"])
+        exit_code = cli.ptr_offset_main(["--rust-project", str(project)])
         assert exit_code == 0
-        captured = capsys.readouterr()
-        assert "occurrences" in captured.out
+        assert "sites" in json.loads(capsys.readouterr().out)
 
     def test_cli_outputs_json_to_file(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
         out_file = tmp_path / "report.json"
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "-o", str(out_file)]
         )
         assert exit_code == 0
@@ -466,11 +465,11 @@ class TestCli:
             return CommandResult(argv=tuple(argv), exit_code=101, stderr="failed")
 
         monkeypatch.setattr(analyzer_mod, "run_command", failing)
-        exit_code = analyzer_mod.main(["--rust-project", str(project)])
+        exit_code = cli.ptr_offset_main(["--rust-project", str(project)])
         assert exit_code == 1
 
     def test_cli_compile_only_flag(self, project: Path, tool: FakeTool) -> None:
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "--compile-only"]
         )
         assert exit_code == 0
@@ -480,7 +479,7 @@ class TestCli:
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
         root = tmp_path / "custom_analyzer"
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "--analyzer-root", str(root)]
         )
         assert exit_code == 0
@@ -491,7 +490,7 @@ class TestCli:
     ) -> None:
         monkeypatch.setenv("RUSTFLAGS", "-C instrument-coverage")
         monkeypatch.setenv("CARGO_ENCODED_RUSTFLAGS", "-Cinstrument-coverage")
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "--toolchain", "nightly-2024-05-01"]
         )
         assert exit_code == 0
@@ -509,7 +508,7 @@ class TestCli:
             assert env["RUSTUP_TOOLCHAIN"] == "nightly-2024-05-01"
 
     def test_cli_toolchain_override(self, project: Path, tool: FakeTool) -> None:
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "--toolchain", "nightly-2024-05-01"]
         )
         assert exit_code == 0
@@ -531,7 +530,7 @@ class TestCli:
             return CommandResult(argv=tuple(argv), exit_code=0)
 
         monkeypatch.setattr(analyzer_mod, "run_command", capture_timeout)
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "--timeout-s", "45.0"]
         )
         assert exit_code == 0
@@ -553,7 +552,7 @@ class TestCli:
             return CommandResult(argv=tuple(argv), exit_code=0)
 
         monkeypatch.setattr(analyzer_mod, "run_command", capture)
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "--vector-timeout-s", "75.0"]
         )
         assert exit_code == 0
@@ -580,7 +579,7 @@ class TestCli:
             return CommandResult(argv=tuple(argv), exit_code=0)
 
         monkeypatch.setattr(analyzer_mod, "run_command", capture)
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "--timeout-s", "2400.0"]
         )
         assert exit_code == 0
@@ -596,83 +595,19 @@ class TestCli:
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
         artifacts_dir = tmp_path / "artifacts"
-        exit_code = analyzer_mod.main(
+        exit_code = cli.ptr_offset_main(
             ["--rust-project", str(project), "--artifacts-dir", str(artifacts_dir)]
         )
         assert exit_code == 0
         assert (artifacts_dir / "001" / "run.out").exists()
 
-    def test_cli_json_flag_outputs_json(
+    def test_cli_report_flag_prints_the_sites_by_function(
         self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        exit_code = analyzer_mod.main(["--rust-project", str(project), "--json"])
+        exit_code = cli.ptr_offset_main(["--rust-project", str(project), "--report"])
         assert exit_code == 0
         captured = capsys.readouterr().out
-        parsed = json.loads(captured)
-        assert "occurrences" in parsed
-
-    def test_cli_default_outputs_summary(
-        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        exit_code = analyzer_mod.main(["--rust-project", str(project)])
-        assert exit_code == 0
-        captured = capsys.readouterr().out
-        assert "Negative Pointer Offset Report" in captured
-        assert "Function: src/main.rs::<unknown function>" in captured
-
-
-class TestFormatReport:
-    def test_format_report_clean(self) -> None:
-        report = analyzer_mod.InstrumentationReport()
-        assert (
-            format_report(report)
-            == "All negative pointer offsets resolved! (0 occurrences)"
-        )
-
-    def test_format_report_names_the_method(self) -> None:
-        raw = record(26, 26, value=-1) | {"method": "sub"}
-        formatted = format_report(build_report([raw], root=Path("/tmp/staged")))
-        assert formatted.endswith("Line 26, Col 26 | value: -1 | method: sub")
-
-    def test_format_report_grouped_by_function(self) -> None:
-        bt2 = BACKTRACE.replace("26:26", "30:10")
-        records = [
-            record(26, 26, value=-9),
-            record(30, 10, value=-1, bt=bt2),
-        ]
-        report = build_report(records, root=Path("/tmp/staged"))
-        formatted = format_report(report)
-        assert (
-            "Negative Pointer Offset Report: 2 occurrence(s) across 1 function(s)"
-            in formatted
-        )
-        assert "Function: src/main.rs::lz_copy (2 occurrence(s)):" in formatted
-        assert "Line 26, Col 26 | value: -9\n" in formatted
-        assert formatted.endswith("Line 30, Col 10 | value: -1")
-
-    def test_format_report_filtered_function_with_occurrences(self) -> None:
-        records = [
-            record(26, 26, value=-9),
-            record(50, 25, value=-5),
-        ]
-        report = build_report(records, root=Path("/tmp/staged"))
-        formatted = format_report(report, function="lz_copy")
-        assert (
-            "Negative Pointer Offset Report for function `lz_copy`: 1 occurrence(s)"
-            in formatted
-        )
-        assert "Function: src/main.rs::lz_copy (1 occurrence(s)):" in formatted
-        assert formatted.endswith("Line 26, Col 26 | value: -9")
-        assert "50" not in formatted
-
-    def test_format_report_filtered_function_clean(self) -> None:
-        records = [record(26, 26, value=-9)]
-        report = build_report(records, root=Path("/tmp/staged"))
-        formatted = format_report(report, function="other_func")
-        assert (
-            formatted == "All negative pointer offsets in function `other_func` "
-            "resolved! (0 occurrences)"
-        )
+        assert "src/main.rs::<unknown function>: 1:" in captured
 
 
 class TestDetectToolchain:
@@ -719,5 +654,5 @@ def test_the_cli_controls_debug_info(
     expected: str | None,
 ) -> None:
     monkeypatch.delenv("CARGO_PROFILE_RELEASE_DEBUG", raising=False)
-    assert analyzer_mod.main(["--rust-project", str(project), "--json", *flags]) == 0
+    assert cli.ptr_offset_main(["--rust-project", str(project), *flags]) == 0
     assert tool.phase("run")[2].get("CARGO_PROFILE_RELEASE_DEBUG") == expected

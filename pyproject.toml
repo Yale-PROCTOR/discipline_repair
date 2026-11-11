@@ -11,8 +11,8 @@ dependencies = [
 [project.scripts]
 dr-agent = "dr_agent.main:main"
 dr-stage = "dr_agent.stage:main"
-ptr-offset-analyzer = "dr_agent.tools.ptr_offset.analyzer:main"
-axm-violation-analyzer = "dr_agent.tools.axm_violation.analyzer:main"
+ptr-offset-analyzer = "dr_agent.tools.cli:ptr_offset_main"
+axm-violation-analyzer = "dr_agent.tools.cli:axm_violation_main"
 
 
 [build-system]

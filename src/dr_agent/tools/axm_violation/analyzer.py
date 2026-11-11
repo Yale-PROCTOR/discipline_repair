@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import os
 import re
-import sys
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple, override
 
-from dr_agent.artifacts import setup_logging
 from dr_agent.command import CommandResult, run_command
 from dr_agent.instrument import (
     KEPT_LOG_SUFFIX,
@@ -22,7 +19,6 @@ from dr_agent.instrument import (
     open_log,
 )
 from dr_agent.models import ConcealedSite, InstrumentationReport
-from dr_agent.targets import build_targets
 from dr_agent.testrunner import default_testinfra_root
 from dr_agent.tools.axm_violation.discipline import (
     MAX_CAUSES,
@@ -603,198 +599,3 @@ def _relative(value: str, root: Path | None) -> str:
 def _function_name(symbol: str) -> str:
     """Reduce a backtrace symbol to the function's own name."""
     return symbol.split("::{{closure}}")[0].rsplit("::", 1)[-1]
-
-
-def format_report(report: InstrumentationReport, *, function: str | None = None) -> str:
-    """Format an instrumentation report grouped by target function, then the
-    sites the code hides from the analysis, whatever the function."""
-    body = _format_occurrences(report, function=function)
-    if not report.concealed:
-        return body
-    lines = [
-        body,
-        "",
-        (
-            f"Hidden from the analysis: {len(report.concealed)} site(s). It cannot "
-            "check what is reached through them, and a repair that adds one is "
-            "rejected:"
-        ),
-    ]
-    lines.extend(f"  - {site.describe()}" for site in report.concealed)
-    return "\n".join(lines)
-
-
-def _format_occurrences(
-    report: InstrumentationReport, *, function: str | None = None
-) -> str:
-    if function is not None:
-        report = report.for_function(function)
-        if not report.occurrences:
-            return (
-                f"All AXM violations in function `{function}` resolved! (0 occurrences)"
-            )
-        total = len(report.occurrences)
-        header = (
-            f"AXM Violation Report for function `{function}`: {total} occurrence(s)"
-        )
-    else:
-        if not report.occurrences:
-            return "All AXM violations resolved! (0 occurrences)"
-        total = len(report.occurrences)
-        targets = build_targets(report)
-        header = (
-            f"AXM Violation Report: {total} occurrence(s) "
-            f"across {len(targets)} function(s)"
-        )
-
-    targets = build_targets(report)
-    lines = [header, ""]
-    for target in targets:
-        fn = target.function or "<unknown function>"
-        count = len(target.occurrences)
-        lines.append(f"Function: {target.file}::{fn} ({count} occurrence(s)):")
-        for occ in target.occurrences:
-            # As the repair prompt shows it, so the agent reads one format.
-            first, *rest = occ.describe().splitlines()
-            lines.append(f"  - {first}")
-            lines.extend(f"    {line}" for line in rest)
-        lines.append("")
-    return "\n".join(lines).strip()
-
-
-def build_parser() -> argparse.ArgumentParser:
-    """Build the CLI parser for standalone axm_violation_analyzer execution."""
-    parser = argparse.ArgumentParser(
-        description=(
-            "Run axm_violation_analyzer dynamic instrumentation on a Rust project."
-        )
-    )
-    parser.add_argument(
-        "--rust-project",
-        type=Path,
-        required=True,
-        help="input Rust project directory",
-    )
-    parser.add_argument(
-        "-f",
-        "--function",
-        type=str,
-        default=None,
-        help="filter report occurrences to a specific function name",
-    )
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=Path,
-        default=None,
-        help="output JSON file for InstrumentationReport (default: stdout)",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="output raw JSON instead of formatted summary (when --output is unset)",
-    )
-    parser.add_argument(
-        "--compile-only",
-        action="store_true",
-        help=(
-            "only run compilation/static instrumentation pass (cargo build), "
-            "skipping dynamic execution"
-        ),
-    )
-    parser.add_argument(
-        "--analyzer-root",
-        type=Path,
-        default=None,
-        help="axm_violation_analyzer checkout (default: vendored copy)",
-    )
-    parser.add_argument(
-        "--testinfra-root",
-        type=Path,
-        default=None,
-        help="test_infrastructure checkout (default: vendored copy)",
-    )
-    parser.add_argument(
-        "--test-vectors",
-        type=Path,
-        default=None,
-        help="external test vectors for testinfra, instead of the project's own",
-    )
-    parser.add_argument(
-        "--toolchain",
-        default=None,
-        help=(
-            f"rustup toolchain override (default: auto-detect from project, "
-            f"fallback: {DEFAULT_TOOLCHAIN})"
-        ),
-    )
-    parser.add_argument(
-        "--timeout-s",
-        type=float,
-        default=900.0,
-        help="timeout in seconds for each command of the analyzer run",
-    )
-    parser.add_argument(
-        "--vector-timeout-s",
-        type=float,
-        default=120.0,
-        help="timeout in seconds for one test vector under instrumentation",
-    )
-    parser.add_argument(
-        "--artifacts-dir",
-        type=Path,
-        default=None,
-        help="artifacts directory to save run logs and outputs",
-    )
-    parser.add_argument(
-        "--no-debuginfo",
-        dest="debuginfo",
-        action="store_false",
-        help="build without debug info; the enclosing functions are not recovered",
-    )
-    return parser
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point for running axm_violation_analyzer standalone."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    setup_logging(level=logging.INFO)
-
-    analyzer = AxmViolationAnalyzer(
-        root=args.analyzer_root,
-        testinfra_root=args.testinfra_root,
-        test_vectors=args.test_vectors,
-        toolchain=args.toolchain,
-        timeout_s=args.timeout_s,
-        vector_timeout_s=args.vector_timeout_s,
-        artifacts=args.artifacts_dir,
-        debuginfo=args.debuginfo,
-    )
-
-    try:
-        report = analyzer.report(args.rust_project, compile_only=args.compile_only)
-    except Exception as exc:
-        logger.error("instrumentation failed: %s", exc)
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
-
-    if args.function is not None:
-        report = report.for_function(args.function)
-
-    report_json = report.model_dump_json(indent=2)
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(report_json, encoding="utf-8")
-        logger.info("wrote report to %s", args.output)
-    elif args.json:
-        print(report_json)
-    else:
-        print(format_report(report, function=args.function))
-
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -6,14 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dr_agent.models import GateVerdict, InstrumentationReport, RepairTarget
-from dr_agent.sites import render, site_document
-
-PROMPTS_DIR = ".prompts"
-"""Where the files of one attempt live in the workspace: the prompt and what it
-points to.  They exist only while the agent runs."""
+from dr_agent.tools.base import CHECK_SITES_FILE, PROMPTS_DIR, SITES_FILE
+from dr_agent.tools.sites import render, site_document
 
 PROMPT_FILE = f"{PROMPTS_DIR}/prompt.md"
-SITES_FILE = f"{PROMPTS_DIR}/sites.json"
 PREVIOUS_DIFF_FILE = f"{PROMPTS_DIR}/previous/attempt.diff"
 PREVIOUS_SITES_FILE = f"{PROMPTS_DIR}/previous/sites.json"
 
@@ -73,7 +69,10 @@ def render_repair_prompt(
             ".scripts/run_tests.sh       # Run the test suite with process isolation"
         )
     if verification_cmd:
-        tools_lines.append(f"{verification_cmd:<28} # Check if violations remain")
+        tools_lines.append(
+            f"{verification_cmd:<28} # The sites now, against the start of this "
+            f"attempt; every site in {CHECK_SITES_FILE}"
+        )
 
     if tools_lines:
         body.append(
@@ -114,20 +113,15 @@ def _render_target(
             (
                 f"{_sites(count)} of this target, of {total} in the project, observed "
                 "at runtime while the test suite ran. Every site of the project is in "
-                f"`{SITES_FILE}`: `target` names this target and its sites, `sites` "
-                "holds each site with what the analysis recorded there, `causes` "
-                "(when the analysis records causes) indexes the sites by cause, the "
-                "cause that is the only one of the most sites first, and `hidden` "
-                "lists the places the analysis cannot see through. A site goes away "
-                "once every cause of it is fixed. Query the file with a script "
-                "(Python's `json` module) rather than reading it whole: it can be "
-                "long."
+                f"`{SITES_FILE}`: `target` names this target and its sites, and "
+                "`sites` holds each site with what the analysis recorded there. Query "
+                "the file with a script (Python's `json` module) rather than reading "
+                "it whole: it can be long."
             ),
             "",
             (
                 "The attempt is judged on the whole project: it is accepted when it "
-                f"leaves fewer than {total} sites, hides nothing new from the "
-                "analysis, builds and passes the tests."
+                f"leaves fewer than {total} sites, builds and passes the tests."
             ),
         ]
     )

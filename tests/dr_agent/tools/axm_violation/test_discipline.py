@@ -250,10 +250,8 @@ def test_axm_violation_tool_verification_command() -> None:
         function="fma_array",
         occurrences=(),
     )
-    assert (
-        tool.verification_command(target_with_fn)
-        == ".scripts/check_axm.sh --function fma_array"
-    )
+    # The whole project, as the gate counts it: no --function.
+    assert tool.verification_command(target_with_fn) == ".scripts/check_axm.sh"
 
     target_without_fn = RepairTarget(
         file=Path("src/lib.rs"),

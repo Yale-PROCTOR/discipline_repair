@@ -17,6 +17,7 @@ import pytest
 import dr_agent.tools.axm_violation.analyzer as analyzer_mod
 from dr_agent.command import CommandResult
 from dr_agent.instrument import InstrumentationError
+from dr_agent.tools import cli
 from dr_agent.tools.axm_violation.analyzer import (
     LINEAGE_NAME,
     LOG_NAME,
@@ -25,7 +26,6 @@ from dr_agent.tools.axm_violation.analyzer import (
     build_report,
     concealed_sites,
     enclosing_function,
-    format_report,
     parse_log,
 )
 from dr_agent.tools.axm_violation.discipline import (
@@ -826,16 +826,15 @@ class TestCli:
     def test_cli_outputs_json_to_stdout(
         self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        exit_code = analyzer_mod.main(["--rust-project", str(project), "--json"])
+        exit_code = cli.axm_violation_main(["--rust-project", str(project)])
         assert exit_code == 0
-        captured = capsys.readouterr()
-        assert "occurrences" in captured.out
+        assert "sites" in json.loads(capsys.readouterr().out)
 
     def test_cli_outputs_json_to_file(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
         out_file = tmp_path / "report.json"
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "-o", str(out_file)]
         )
         assert exit_code == 0
@@ -849,11 +848,11 @@ class TestCli:
             return CommandResult(argv=tuple(argv), exit_code=101, stderr="failed")
 
         monkeypatch.setattr(analyzer_mod, "run_command", failing)
-        exit_code = analyzer_mod.main(["--rust-project", str(project)])
+        exit_code = cli.axm_violation_main(["--rust-project", str(project)])
         assert exit_code == 1
 
     def test_cli_compile_only_flag(self, project: Path, tool: FakeTool) -> None:
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "--compile-only"]
         )
         assert exit_code == 0
@@ -863,7 +862,7 @@ class TestCli:
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
         root = tmp_path / "custom_analyzer"
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "--analyzer-root", str(root)]
         )
         assert exit_code == 0
@@ -874,7 +873,7 @@ class TestCli:
     ) -> None:
         monkeypatch.setenv("RUSTFLAGS", "-C instrument-coverage")
         monkeypatch.setenv("CARGO_ENCODED_RUSTFLAGS", "-Cinstrument-coverage")
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "--toolchain", "nightly-2024-05-01"]
         )
         assert exit_code == 0
@@ -892,7 +891,7 @@ class TestCli:
             assert env["RUSTUP_TOOLCHAIN"] == "nightly-2024-05-01"
 
     def test_cli_toolchain_override(self, project: Path, tool: FakeTool) -> None:
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "--toolchain", "nightly-2024-05-01"]
         )
         assert exit_code == 0
@@ -914,7 +913,7 @@ class TestCli:
             return CommandResult(argv=tuple(argv), exit_code=0)
 
         monkeypatch.setattr(analyzer_mod, "run_command", capture_timeout)
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "--timeout-s", "45.0"]
         )
         assert exit_code == 0
@@ -936,7 +935,7 @@ class TestCli:
             return CommandResult(argv=tuple(argv), exit_code=0)
 
         monkeypatch.setattr(analyzer_mod, "run_command", capture)
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "--vector-timeout-s", "75.0"]
         )
         assert exit_code == 0
@@ -963,7 +962,7 @@ class TestCli:
             return CommandResult(argv=tuple(argv), exit_code=0)
 
         monkeypatch.setattr(analyzer_mod, "run_command", capture)
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "--timeout-s", "2400.0"]
         )
         assert exit_code == 0
@@ -979,95 +978,34 @@ class TestCli:
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
         artifacts_dir = tmp_path / "artifacts"
-        exit_code = analyzer_mod.main(
+        exit_code = cli.axm_violation_main(
             ["--rust-project", str(project), "--artifacts-dir", str(artifacts_dir)]
         )
         assert exit_code == 0
         assert (artifacts_dir / "001" / "run.out").exists()
 
-    def test_cli_json_flag_outputs_json(
+    def test_cli_report_flag_prints_the_sites_by_function(
         self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        exit_code = analyzer_mod.main(["--rust-project", str(project), "--json"])
+        exit_code = cli.axm_violation_main(["--rust-project", str(project), "--report"])
         assert exit_code == 0
         captured = capsys.readouterr().out
-        parsed = json.loads(captured)
-        assert "occurrences" in parsed
-
-    def test_cli_default_outputs_summary(
-        self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        exit_code = analyzer_mod.main(["--rust-project", str(project)])
-        assert exit_code == 0
-        captured = capsys.readouterr().out
-        assert "AXM Violation Report" in captured
-        assert "Function: src/main.rs::<unknown function>" in captured
+        assert "src/main.rs::<unknown function>: 1:" in captured
 
     def test_cli_function_filter(
         self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        exit_code = analyzer_mod.main(
-            ["--rust-project", str(project), "-f", "nonexistent_fn"]
+        exit_code = cli.axm_violation_main(
+            ["--rust-project", str(project), "--report", "-f", "nonexistent_fn"]
         )
         assert exit_code == 0
         captured = capsys.readouterr().out
-        assert "All AXM violations in function `nonexistent_fn` resolved!" in captured
+        assert captured == "0 sites in function `nonexistent_fn`\n"
 
     def test_cli_help(self) -> None:
         with pytest.raises(SystemExit) as exc:
-            analyzer_mod.main(["--help"])
+            cli.axm_violation_main(["--help"])
         assert exc.value.code == 0
-
-
-class TestFormatReport:
-    def test_format_report_clean(self) -> None:
-        report = analyzer_mod.InstrumentationReport()
-        assert format_report(report) == "All AXM violations resolved! (0 occurrences)"
-
-    def test_format_report_grouped_by_function(self) -> None:
-        bt2 = BACKTRACE.replace("26:26", "30:10")
-        records = [
-            record(26, 26, access="read"),
-            record(30, 10, access="write", bt=bt2),
-        ]
-        report = build_report(records, root=Path("/tmp/staged"))
-        formatted = format_report(report)
-        assert "AXM Violation Report: 2 occurrence(s) across 1 function(s)" in formatted
-        assert "Function: src/main.rs::process (2 occurrence(s)):" in formatted
-        assert "  - src/main.rs:26:26: invalid read" in formatted
-        assert "  - src/main.rs:30:10: invalid write" in formatted
-        assert "      caused by the write at src/main.rs:20:5" in formatted
-
-    def test_occurrences_read_as_in_the_repair_prompt(self) -> None:
-        report = build_report([record(26, 26)], root=Path("/tmp/staged"))
-        occ = report.occurrences[0]
-        formatted = format_report(report)
-        first, *rest = occ.describe().splitlines()
-        assert f"  - {first}" in formatted
-        assert all(f"    {line}" in formatted for line in rest)
-
-    def test_format_report_filtered_function_with_occurrences(self) -> None:
-        records = [
-            record(26, 26, access="read"),
-            record(50, 25, access="write"),
-        ]
-        report = build_report(records, root=Path("/tmp/staged"))
-        formatted = format_report(report, function="process")
-        assert (
-            "AXM Violation Report for function `process`: 1 occurrence(s)" in formatted
-        )
-        assert "Function: src/main.rs::process (1 occurrence(s)):" in formatted
-        assert "src/main.rs:26:26: invalid read" in formatted
-        assert "src/main.rs:50" not in formatted
-
-    def test_format_report_filtered_function_clean(self) -> None:
-        records = [record(26, 26, access="read")]
-        report = build_report(records, root=Path("/tmp/staged"))
-        formatted = format_report(report, function="other_func")
-        assert (
-            formatted == "All AXM violations in function `other_func` "
-            "resolved! (0 occurrences)"
-        )
 
 
 class TestFormatReportConcealed:
@@ -1079,8 +1017,8 @@ class TestFormatReportConcealed:
                 )
             }
         )
-        lines = format_report(report, function="process").splitlines()
-        assert lines[0].startswith("All AXM violations in function `process` resolved")
+        lines = cli.format_report(report, function="process").splitlines()
+        assert lines[0] == "0 sites in function `process`"
         assert "Hidden from the analysis: 1 site(s)" in lines[2]
         assert lines[3] == "  - src/main.rs:68:16: pointer `tree` made from an integer"
 
@@ -1129,5 +1067,5 @@ def test_the_cli_controls_debug_info(
     expected: str | None,
 ) -> None:
     monkeypatch.delenv("CARGO_PROFILE_RELEASE_DEBUG", raising=False)
-    assert analyzer_mod.main(["--rust-project", str(project), "--json", *flags]) == 0
+    assert cli.axm_violation_main(["--rust-project", str(project), *flags]) == 0
     assert tool.phase("run")[2].get("CARGO_PROFILE_RELEASE_DEBUG") == expected
