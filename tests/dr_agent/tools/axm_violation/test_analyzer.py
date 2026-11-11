@@ -325,6 +325,19 @@ class TestCauses:
         assert isinstance(occ, AxmViolationOccurrence)
         assert len(occ.causes) == MAX_CAUSES
         assert occ.more_causes == 2
+        assert len(occ.causes_of()) == MAX_CAUSES + 2
+        assert not occ.has_unlisted_causes()
+
+    def test_causes_beyond_the_cap_at_one_write_leave_it_the_only_cause(self) -> None:
+        """They differ in the pointers alone: fixing the write fixes the site."""
+        records = [
+            nested_record(26, 26, tag_name=f"q{n}") for n in range(MAX_CAUSES + 2)
+        ]
+        occ = build_report(records).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.more_causes == 2
+        assert occ.causes_of() == ("write at src/main.rs:20:5",)
+        assert not occ.has_unlisted_causes()
 
     def test_a_record_without_a_cause_adds_none(self) -> None:
         raw = {"site": {"file": "src/main.rs", "line": 10, "column": 2}}

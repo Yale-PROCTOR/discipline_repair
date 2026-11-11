@@ -304,6 +304,28 @@ def test_the_cause_index_puts_the_cause_with_most_sole_sites_first() -> None:
     ]
 
 
+def test_causes_listed_by_location_count_beyond_the_listed_ones() -> None:
+    """A site whose unlisted causes are at the same write still has one cause;
+    one with a cause the analyzer did not locate is not counted."""
+    complete = _axm(20, WRITE_19, more=5).model_copy(
+        update={"cause_keys": ("write at src/model.rs:19:5",)}
+    )
+    unlocated = _axm(21, WRITE_19).model_copy(
+        update={"cause_keys": ("write at src/model.rs:19:5", "")}
+    )
+    document = json.loads(
+        render_remaining(InstrumentationReport(occurrences=(complete, unlocated)))
+    )
+    assert document["causes"] == [
+        {
+            "cause": "write at src/model.rs:19:5",
+            "only_cause_of": 1,
+            "sites": ["src/report.rs:20:9", "src/report.rs:21:9"],
+        }
+    ]
+    assert "cause_keys" not in document["sites"][0]
+
+
 def test_an_axm_site_keeps_only_what_the_analyzer_recorded() -> None:
     record = _axm(20, WRITE_19, more=2).record()
     assert record == {

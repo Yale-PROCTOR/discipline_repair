@@ -28,6 +28,7 @@ from dr_agent.tools.axm_violation.discipline import (
     MAX_CAUSES,
     AxmCause,
     AxmViolationOccurrence,
+    cause_key,
 )
 from dr_agent.tools.base import Instrumentation, Span, normalise_path
 
@@ -295,8 +296,8 @@ def build_report(
     The tool logs a line per dynamic hit, in no particular order; sites are sorted
     positionally.  A site's function is recovered from its first record's backtrace
     alone, and its distinct causes are collected, sorted by position, and kept up
-    to `MAX_CAUSES`: memory and time then follow the number of sites and causes,
-    not of hits.
+    to `MAX_CAUSES`, with where each one is fixed (`cause_keys`) for all of them:
+    memory and time then follow the number of sites and causes, not of hits.
     """
     first: dict[tuple[str, int, int], _Record] = {}
     causes: dict[tuple[str, int, int], set[AxmCause]] = {}
@@ -325,6 +326,7 @@ def build_report(
                 access=record.access,
                 causes=tuple(site_causes[:MAX_CAUSES]),
                 more_causes=max(len(site_causes) - MAX_CAUSES, 0),
+                cause_keys=tuple(dict.fromkeys(map(cause_key, site_causes))),
                 function=function,
                 ordinal=ordinals[group],
             )

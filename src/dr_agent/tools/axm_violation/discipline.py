@@ -181,6 +181,16 @@ def _cause(cause: AxmCause) -> str:
     return f"{line} through {writer}" if writer else line
 
 
+def cause_key(cause: AxmCause) -> str:
+    """Where a cause is fixed: the invalidating write, or the field the access
+    left; "" when the analyzer recorded neither."""
+    if cause.by_site:
+        return f"write at {cause.by_site}"
+    if cause.outside:
+        return f"outside the field borrowed at {cause.outside}"
+    return ""
+
+
 class AxmViolationOccurrence(Occurrence):
     """AXM (aliasing XOR mutation) violation observed at runtime."""
 
@@ -188,6 +198,11 @@ class AxmViolationOccurrence(Occurrence):
     causes: tuple[AxmCause, ...] = ()
     more_causes: int = 0
     """Causes beyond those in `causes`, which keeps at most `MAX_CAUSES`."""
+
+    cause_keys: tuple[str, ...] | None = None
+    """`cause_key` of every distinct cause, including those beyond `causes`: many
+    of those differ only in the pointers, not in where they are fixed.  None when
+    the report did not record them (then only `causes` is known)."""
 
     def details(self, indent: str = "  ") -> str:
         """The access and its causes, one per line, without the site.
@@ -228,22 +243,24 @@ class AxmViolationOccurrence(Occurrence):
         ]
         if not self.more_causes:
             record.pop("more_causes", None)
+        # Already in the cause index of the document the record goes to.
+        record.pop("cause_keys", None)
         return record
+
+    def _keys(self) -> tuple[str, ...]:
+        if self.cause_keys is not None:
+            return self.cause_keys
+        return tuple(dict.fromkeys(cause_key(cause) for cause in self.causes))
 
     @override
     def causes_of(self) -> tuple[str, ...]:
-        keys = (
-            f"write at {cause.by_site}"
-            if cause.by_site
-            else f"outside the field borrowed at {cause.outside}"
-            for cause in self.causes
-            if cause.by_site or cause.outside
-        )
-        return tuple(dict.fromkeys(keys))
+        return tuple(key for key in self._keys() if key)
 
     @override
     def has_unlisted_causes(self) -> bool:
-        return self.more_causes > 0
+        if "" in self._keys():
+            return True
+        return self.cause_keys is None and self.more_causes > 0
 
 
 _CHECK_SCRIPT = ".scripts/check_axm.sh"
