@@ -48,7 +48,10 @@ def render(document: dict[str, Any]) -> str:
 
 
 def _target(target: RepairTarget) -> dict[str, Any]:
-    named: dict[str, Any] = {"file": normalise_path(target.file)}
+    named: dict[str, Any] = {}
+    if target.causes:
+        named["causes"] = list(target.causes)
+    named["file"] = normalise_path(target.file)
     if target.function is not None:
         named["function"] = target.function
     named["sites"] = [

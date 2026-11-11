@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from dr_agent.models import ConcealedSite, InstrumentationReport
+from dr_agent.models import ConcealedSite, InstrumentationReport, RepairTarget
 from dr_agent.tools.axm_violation.discipline import AxmCause, AxmViolationOccurrence
 from dr_agent.tools.base import Span
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetOccurrence
@@ -96,6 +96,25 @@ def test_the_cause_index_puts_the_cause_with_most_sole_sites_first() -> None:
             "sites": ["src/report.rs:8:9"],
         },
     ]
+
+
+def test_a_cause_target_names_its_causes() -> None:
+    """The target says which entries of `causes` it is, before its file and sites."""
+    site = _axm(19, WRITE_19)
+    report = InstrumentationReport(occurrences=(site,))
+    target = RepairTarget(
+        file=Path("src/model.rs"),
+        function=None,
+        occurrences=(site,),
+        causes=("write at src/model.rs:19:5",),
+    )
+    document = site_document(report, observed="now", target=target)
+    assert document["target"] == {
+        "causes": ["write at src/model.rs:19:5"],
+        "file": "src/model.rs",
+        "sites": ["src/report.rs:19:9"],
+    }
+    assert list(document["target"])[0] == "causes"
 
 
 def test_causes_listed_by_location_count_beyond_the_listed_ones() -> None:
