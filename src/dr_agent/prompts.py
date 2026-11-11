@@ -174,7 +174,7 @@ def _render_causes(target: RepairTarget, workspace: Path) -> list[str]:
     return [
         f"{title}: " + ", ".join(f"`{cause}`" for cause in target.causes),
         f"File: `{workspace / target.file}` (where {where})",
-        f"Fixing {pronoun} removes {effect}.",
+        f"As far as the analysis shows, fixing {pronoun} removes {effect}.",
     ]
 
 

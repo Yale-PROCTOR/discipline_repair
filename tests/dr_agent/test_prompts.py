@@ -363,8 +363,8 @@ def test_a_cause_target_names_its_cause_and_what_fixing_it_removes(
     assert f"Cause: `{write}`\n" in prompt
     assert f"File: `{tmp_path}/src/model.rs` (where the cause is)" in prompt
     assert (
-        "Fixing it removes 1 of the 2 sites it is a cause of; the others have more "
-        "causes." in prompt
+        "As far as the analysis shows, fixing it removes 1 of the 2 sites it is a "
+        "cause of; the others have more causes." in prompt
     )
     assert "Function" not in prompt
     assert prompt.index("# Target") < prompt.index("## Working on a cause")
@@ -384,4 +384,4 @@ def test_causes_fixed_together_are_named_together(tmp_path: Path) -> None:
         instructions="",
     )
     assert f"Causes: `{a}`, `{b}`\n" in prompt
-    assert "Fixing them removes all 1 site they are causes of." in prompt
+    assert "fixing them removes all 1 site they are causes of." in prompt
