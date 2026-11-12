@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import sys
 import threading
 import time
@@ -92,12 +93,18 @@ def test_stdin_is_empty() -> None:
     assert result.stdout == "''\n"
 
 
-def spawning(pid_file: Path, then: str) -> list[str]:
-    """A command that starts a long-lived grandchild, records its pid, then `then`."""
+SLEEPER = "[sys.executable, '-c', 'import time; time.sleep(60)']"
+
+
+def spawning(pid_file: Path, then: str, *, session: bool = False) -> list[str]:
+    """A command that starts a long-lived grandchild, records its pid, then `then`.
+
+    With `session`, the grandchild starts a session of its own, as a coding agent's
+    shell tool does, which takes it out of the command's process group.
+    """
     return python(
         "import pathlib, subprocess, sys\n"
-        "grandchild = subprocess.Popen("
-        "[sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"grandchild = subprocess.Popen({SLEEPER}, start_new_session={session})\n"
         f"pathlib.Path({str(pid_file)!r}).write_text(str(grandchild.pid))\n"
         f"{then}\n"
     )
@@ -156,6 +163,47 @@ class TestTheProcessGroup:
         assert result.timed_out
         assert result.stdout == "ready\nflushed on SIGTERM\n"
 
+    def test_a_grandchild_in_a_session_of_its_own_does_not_survive(
+        self, tmp_path: Path
+    ) -> None:
+        pid_file = tmp_path / "grandchild.pid"
+        result = run_command(
+            spawning(pid_file, then="print('done')", session=True), timeout_s=30
+        )
+        assert result.ok
+        assert gone(int(pid_file.read_text()))
+
+    def test_nor_does_what_it_started(self, tmp_path: Path) -> None:
+        """A shell in a session of its own, still running a check of its own."""
+        pid_file = tmp_path / "great-grandchild.pid"
+        shell = (
+            "import pathlib, subprocess, sys, time\n"
+            f"check = subprocess.Popen({SLEEPER})\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(check.pid))\n"
+            "time.sleep(60)\n"
+        )
+        code = (
+            "import pathlib, subprocess, sys, time\n"
+            f"subprocess.Popen([sys.executable, '-c', {shell!r}], "
+            "start_new_session=True)\n"
+            f"while not pathlib.Path({str(pid_file)!r}).exists(): time.sleep(0.01)\n"
+            "time.sleep(60)\n"
+        )
+        result = run_command(python(code), timeout_s=3)
+        assert result.timed_out
+        assert gone(int(pid_file.read_text()))
+
+    def test_the_callers_own_children_are_left_alone(self, tmp_path: Path) -> None:
+        own = subprocess.Popen(python("import time; time.sleep(60)"))
+        try:
+            pid_file = tmp_path / "grandchild.pid"
+            run_command(spawning(pid_file, then="pass", session=True), timeout_s=30)
+            assert gone(int(pid_file.read_text()))
+            assert own.poll() is None
+        finally:
+            own.kill()
+            own.wait()
+
     def test_a_command_ignoring_sigterm_is_killed(self) -> None:
         code = (
             "import signal, time\n"
@@ -189,6 +237,15 @@ class TestLogging:
         assert message.endswith("boom")
         assert "..." in message
         assert len(message) < 3000
+
+    def test_what_is_left_behind_is_reported(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        pid_file = tmp_path / "grandchild.pid"
+        with caplog.at_level(logging.DEBUG, logger="dr_agent.command"):
+            assert run_command(spawning(pid_file, then="pass", session=True)).ok
+        [record] = caplog.records
+        assert record.getMessage().startswith("killed 1 process(es) left behind by: ")
 
     def test_a_timeout_warns_once(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.DEBUG, logger="dr_agent.command"):

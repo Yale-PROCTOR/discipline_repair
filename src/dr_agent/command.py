@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import ctypes
+import functools
 import logging
 import os
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
@@ -23,6 +26,10 @@ _OUTPUT_TAIL = 2000
 _ARGV_ELISION = 120
 # How long a timed-out command's group has, after SIGTERM, before it is killed.
 _GRACE_S = 2.0
+_PR_SET_CHILD_SUBREAPER = 36
+# Rounds of killing what a command left behind: each round reaps one more level
+# of a stray's descendants, which are re-parented here as their parents die.
+_STRAY_ROUNDS = 16
 
 
 @dataclass(frozen=True)
@@ -61,8 +68,10 @@ def run_command(
     outlives the call: on a timeout the whole group is asked to stop (`SIGTERM`),
     then killed after a short grace; once the command has ended, for whatever
     reason, including an exception here, what is left of the group is killed. A
-    process that starts a session of its own escapes the group; only a cgroup
-    (e.g. the systemd scope of the evaluation scripts) contains that.
+    process that starts a session of its own escapes the group (a coding agent's
+    shell tool does): on Linux this process adopts such orphans, so they are
+    found and killed too, with whatever they started; elsewhere only a cgroup
+    contains them.
 
     Its output goes to files rather than pipes, so a leftover still holding them
     open cannot keep us waiting. With `stdout_path`, stdout is written straight
@@ -79,6 +88,8 @@ def run_command(
             else _scratch()
         )
         stderr = stack.enter_context(_scratch())
+        adopting = _adopts_orphans()
+        before = _children() if adopting else frozenset()
         try:
             process = subprocess.Popen(  # noqa: S603 - argv is constructed, never shell
                 args,
@@ -113,6 +124,8 @@ def run_command(
         finally:
             _signal_group(process, signal.SIGKILL)
             process.wait()
+            if adopting:
+                _kill_strays(before, args)
 
         result = CommandResult(
             argv=args,
@@ -163,6 +176,78 @@ def _signal_group(process: subprocess.Popen[bytes], signum: signal.Signals) -> N
     """
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signum)
+
+
+@functools.cache
+def _adopts_orphans() -> bool:
+    """Make this process the reaper of its orphaned descendants, on Linux.
+
+    A descendant that left the command's group and outlives its parent is then
+    re-parented here rather than to init, where `_kill_strays` finds it.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
+def _parents() -> dict[int, int]:
+    """Every live process's parent, from `/proc`."""
+    parents: dict[int, int] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+        except OSError:  # ended while we looked
+            continue
+        # The command name may hold spaces and parentheses; the fields after it do not.
+        parents[int(entry.name)] = int(stat.rsplit(")", 1)[1].split()[1])
+    return parents
+
+
+def _children() -> frozenset[int]:
+    """This process's children."""
+    me = os.getpid()
+    return frozenset(pid for pid, parent in _parents().items() if parent == me)
+
+
+def _kill_strays(before: frozenset[int], argv: Sequence[str]) -> None:
+    """Kill the orphans a command left behind, and everything they started.
+
+    Orphans are re-parented here, so they are the children this process has now
+    and did not have before the command; whatever they started is found below
+    them, and, as each dies, re-parented here to be reaped in the next round.
+    """
+    killed: set[int] = set()
+    for _ in range(_STRAY_ROUNDS):
+        parents = _parents()
+        strays = {
+            pid
+            for pid, parent in parents.items()
+            if parent == os.getpid() and pid not in before
+        }
+        if not strays:
+            break
+        doomed, frontier = set(strays), set(strays)
+        while frontier:
+            frontier = {pid for pid, parent in parents.items() if parent in frontier}
+            frontier -= doomed
+            doomed |= frontier
+        for pid in doomed:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        for pid in strays:
+            with suppress(ChildProcessError):
+                os.waitpid(pid, 0)
+        killed |= doomed
+    if killed:
+        logger.warning(
+            "killed %d process(es) left behind by: %s", len(killed), _describe(argv)
+        )
 
 
 def _describe(argv: Sequence[str]) -> str:
