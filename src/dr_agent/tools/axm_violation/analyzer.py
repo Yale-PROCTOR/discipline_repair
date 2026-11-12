@@ -336,8 +336,10 @@ class AxmViolationAnalyzer(Instrumentation):
     """Drives the AXM violation analyzer directly over a project.
 
     The tool rewrites sources in memory using VirtualFileLoader, so sources on
-    disk are never modified. `CARGO_TARGET_DIR` isolates instrumented build
-    artifacts under `project/target/instrumented`.
+    disk are never modified. Both phases build into `project/target/instrumented`
+    (Phase A through `CARGO_TARGET_DIR`, Phase B through testinfra's `--target-dir`),
+    so a plain build of the project, such as a test run beside the analysis, never
+    replaces the library the instrumented vectors load.
     """
 
     name = "axm-violation"
@@ -405,6 +407,7 @@ class AxmViolationAnalyzer(Instrumentation):
                 project_abs,
                 toolchain=toolchain,
                 log=log,
+                target_dir=target_dir,
             )
             log = self._keep(exercise, log=log)
             # Kept beside the log, compressed as it is.
@@ -456,6 +459,7 @@ class AxmViolationAnalyzer(Instrumentation):
         *,
         toolchain: str,
         log: Path,
+        target_dir: Path,
     ) -> CommandResult:
         """Phase B: dynamically drive tests using testinfra."""
         cmd = [
@@ -469,6 +473,8 @@ class AxmViolationAnalyzer(Instrumentation):
             str(project.resolve()),
             "--vector-timeout",
             str(self._vector_timeout_s),
+            "--target-dir",
+            str(target_dir),
         ]
         if self._test_vectors is not None:
             cmd.extend(["--test-vectors", str(self._test_vectors.resolve())])

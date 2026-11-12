@@ -567,6 +567,15 @@ class TestAxmViolationAnalyzer:
         expected_target = str(project.resolve() / "target" / "instrumented")
         assert env["CARGO_TARGET_DIR"] == expected_target
 
+    def test_the_test_run_builds_apart_from_plain_builds(
+        self, project: Path, tool: FakeTool
+    ) -> None:
+        """A plain test run beside the analysis must not replace its library."""
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
+        argv = tool.phase("run")[0]
+        at = argv.index("--target-dir")
+        assert argv[at + 1] == str(project.resolve() / "target" / "instrumented")
+
     def test_the_environment_is_inherited_not_replaced(
         self, project: Path, tool: FakeTool
     ) -> None:
