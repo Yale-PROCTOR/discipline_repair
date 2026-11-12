@@ -84,7 +84,9 @@ or wrote, and `causes` why the pointer was invalid, one object per cause:
 - Each pointer's `_site` is where it was made: an assignment, a read from memory, the
   call that passed it, or, for a pointer whose origin the analysis could not follow
   (e.g. one from C code), its first use. A temporary is named `<...>`, and its `_from`
-  names the pointer it was computed from.
+  names the pointer it was computed from. Each call of a function makes its pointers
+  anew, so one name at one `_site` can be two pointers, made in two calls: a cause
+  whose `pointer` and `by_pointer` have the same name and `_site` is such a pair.
 - `hit` (with `hit_site`, `hit_from`) is set when the write invalidated a pointer the
   used one was made from, rather than the used one itself: typically a copy stored in
   memory, located where it was stored, while `pointer_site` is where it was read back.
@@ -112,7 +114,10 @@ the sites were observed.
 The check (`.scripts/check_axm.sh`) runs the analysis: it builds the crate and runs the
 test suite under it, but does not tell whether the tests pass. It prints the count
 against the start of the attempt, the causes gone and new, and the causes now; every
-site goes to `.prompts/check.json`, in the same form as `.prompts/sites.json`.
+site goes to `.prompts/check.json`, in the same form as `.prompts/sites.json`. A
+cause is named by the line of its write, so an edit that adds or removes lines above
+it renames it: it shows as gone and as new, with the same sites. Take a cause as fixed
+only when its sites are gone too; the count is what the gate judges.
 
 ## Repairing
 
@@ -350,13 +355,16 @@ causes of the target's sites are in scope too: fixing them is what removes the s
 this cause shares with them.
 
 Work in this order: first a repair that lowers the count (the repairs above, in their
-order), then run the check. Once it reports fewer sites than at the start, the
-attempt would be accepted: improve on it only from there, and undo a further change
-that leaves more sites than the fewest the check has reported in this attempt.
+order), then run the check. Try an idea by making the change and running the check,
+rather than by working out its effect on the whole program first, and go by what the
+check reports. Undo at once a change after which it reports more sites than before
+the change. Once it reports fewer sites than at the start, the attempt would be
+accepted: improve on it only from there, and undo a further change that leaves more
+sites than the fewest the check has reported in this attempt.
 If the count did not drop and the summary shows this target's cause gone but a new
-cause on the same sites, the analysis had reported only the first write that
-invalidated the pointer; the next one is now visible: fix it too. When the count did
-drop, fixing such a new cause is an improvement, not a requirement.
+cause, at another write, on the same sites, the analysis had reported only the first
+write that invalidated the pointer; the next one is now visible: fix it too. When the
+count did drop, fixing such a new cause is an improvement, not a requirement.
 """
 
 _CHECK_SCRIPT = ".scripts/check_axm.sh"
