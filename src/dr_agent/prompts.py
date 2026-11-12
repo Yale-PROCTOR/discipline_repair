@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from dr_agent.models import GateVerdict, InstrumentationReport, RepairTarget
+from dr_agent.models import AgentRun, GateVerdict, InstrumentationReport, RepairTarget
 from dr_agent.tools.base import CHECK_SITES_FILE, PROMPTS_DIR, SITES_FILE
 from dr_agent.tools.sites import (
     Progress,
@@ -34,6 +34,9 @@ class PreviousAttempt:
 
     start: InstrumentationReport | None = None
     """The sites at its start, which the gate compared `remaining` with."""
+
+    agent: AgentRun | None = None
+    """How its agent's run ended, which tells what an empty `patch` means."""
 
     @property
     def progress(self) -> Progress | None:
@@ -232,5 +235,20 @@ def _render_feedback(attempt: int, previous: PreviousAttempt) -> str:
             "Either way, do not end with the same result: it would be rejected again."
         )
     else:
-        lines.append("It changed nothing: take another approach.")
+        lines.append(_unchanged(previous.agent))
     return "\n".join(lines)
+
+
+def _unchanged(agent: AgentRun | None) -> str:
+    """What an attempt that changed nothing tells, by how its agent ended."""
+    if agent is not None and agent.timed_out:
+        return (
+            "It ran out of time without leaving a change: take another approach, "
+            "and make your first change sooner."
+        )
+    if agent is not None and not agent.ok:
+        return (
+            "It ended with an error without leaving a change, which tells nothing "
+            "about its approach: start afresh."
+        )
+    return "It changed nothing: take another approach."

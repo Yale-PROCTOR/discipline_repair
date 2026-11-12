@@ -274,6 +274,17 @@ class TestRejection:
         assert result.unrepaired == ("src/lib.rs::<file>",)
         assert len(result.iterations) == 2
 
+    def test_a_retry_learns_how_the_agent_ended(self, config: RunConfig) -> None:
+        """An attempt cut short by an error is not taken for a failed approach."""
+        agent = FakeAgentBinary(exit_code=1)
+        run_repair(
+            config.model_copy(update={"max_attempts_per_target": 2}),
+            tools=make_tools(report(81)),
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert "It ended with an error without leaving a change" in agent.prompts[1]
+
     def test_retry_prompt_carries_the_rejection_reason(self, config: RunConfig) -> None:
         agent = FakeAgentBinary(edits("// no progress\n"))
         run_repair(

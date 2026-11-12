@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from dr_agent.models import (
+    AgentRun,
     BuildResult,
     GateDecision,
     GateVerdict,
@@ -141,6 +142,42 @@ def test_render_prompt_with_rejection_feedback(tmp_path: Path) -> None:
     assert "# Previous attempt (#1) was rejected" in prompt
     assert "- test suite failed: 2 test(s) failed" in prompt
     assert "It changed nothing" in prompt
+
+
+class TestAnAttemptThatChangedNothing:
+    """What the retry is told depends on how the agent's run ended."""
+
+    def prompt(self, tmp_path: Path, agent: AgentRun | None) -> str:
+        previous = PreviousAttempt(
+            verdict=REJECTED, patch="", remaining=None, agent=agent
+        )
+        return render_repair_prompt(
+            _file_target("f"),
+            report=_whole(_file_target("f")),
+            workspace=tmp_path,
+            attempt=2,
+            instructions="",
+            previous=previous,
+        )
+
+    def test_one_that_ended_by_itself_took_an_approach(self, tmp_path: Path) -> None:
+        prompt = self.prompt(tmp_path, AgentRun(binary="fake", exit_code=0))
+        assert "It changed nothing: take another approach." in prompt
+
+    def test_one_cut_short_by_an_error_did_not(self, tmp_path: Path) -> None:
+        prompt = self.prompt(tmp_path, AgentRun(binary="fake", exit_code=1))
+        assert "It ended with an error without leaving a change" in prompt
+        assert "tells nothing about its approach" in prompt
+        assert "It changed nothing" not in prompt
+
+    def test_one_out_of_time_is_told_to_change_sooner(self, tmp_path: Path) -> None:
+        agent = AgentRun(binary="fake", exit_code=124, timed_out=True)
+        prompt = self.prompt(tmp_path, agent)
+        assert "It ran out of time without leaving a change" in prompt
+        assert "make your first change sooner" in prompt
+
+    def test_without_the_run_nothing_is_presumed(self, tmp_path: Path) -> None:
+        assert "It changed nothing" in self.prompt(tmp_path, None)
 
 
 def _site(file: str, line: int, function: str) -> PtrOffsetOccurrence:

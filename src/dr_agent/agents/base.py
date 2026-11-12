@@ -141,6 +141,7 @@ class BaseAgentBinary(AgentBinary):
             return AgentRun(
                 binary=self.name,
                 exit_code=result.exit_code,
+                timed_out=result.timed_out,
                 stdout=result.stdout,
                 stderr=result.stderr,
                 duration_s=result.duration_s,
@@ -215,6 +216,7 @@ class CliAgentBinary(BaseAgentBinary):
         return AgentRun(
             binary=self.name,
             exit_code=result.exit_code,
+            timed_out=result.timed_out,
             stdout=result.stdout,
             stderr=result.stderr,
             duration_s=result.duration_s,

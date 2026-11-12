@@ -25,11 +25,13 @@ class FakeAgentBinary(BaseAgentBinary):
         *,
         action: Callable[..., None] | None = None,
         exit_code: int = 0,
+        timed_out: bool = False,
         stdout: str = "",
         metrics: AgentMetrics | None = None,
     ) -> None:
         self._effect = effect if effect is not None else action
         self._exit_code = exit_code
+        self._timed_out = timed_out
         self._stdout = stdout
         self._metrics = metrics
         self.prompts: list[str] = []
@@ -85,6 +87,7 @@ class FakeAgentBinary(BaseAgentBinary):
         return AgentRun(
             binary=self.name,
             exit_code=self._exit_code,
+            timed_out=self._timed_out,
             stdout=self._stdout,
             duration_s=duration_s,
             rendered_log=rendered_log,

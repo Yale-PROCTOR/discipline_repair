@@ -202,6 +202,8 @@ class AgentRun(BaseModel):
 
     binary: str
     exit_code: int
+    timed_out: bool = False
+    """Whether it was stopped at its time limit rather than ending by itself."""
 
     stdout: str = ""
     """The binary's own report, kept whole: a structured event stream, when it
