@@ -144,6 +144,23 @@ def test_render_prompt_with_rejection_feedback(tmp_path: Path) -> None:
     assert "It changed nothing" in prompt
 
 
+def test_a_workspace_under_git_says_what_its_history_holds(tmp_path: Path) -> None:
+    """Earlier repairs are commits there, not what this attempt has to fix."""
+
+    def prompt() -> str:
+        return render_repair_prompt(
+            _file_target("f"),
+            report=_whole(_file_target("f")),
+            workspace=tmp_path,
+            attempt=1,
+            instructions="",
+        )
+
+    assert "git history" not in prompt()
+    (tmp_path / ".git").mkdir()
+    assert "the repairs accepted earlier in this run" in prompt()
+
+
 class TestAnAttemptThatChangedNothing:
     """What the retry is told depends on how the agent's run ended."""
 

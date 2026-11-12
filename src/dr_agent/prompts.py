@@ -125,6 +125,12 @@ def _render_target(
     verification_cmd: str | None,
 ) -> str:
     lines = ["# Target", "", f"Workspace: `{workspace}`"]
+    if (workspace / ".git").exists():
+        lines.append(
+            "Its git history ends with the repairs accepted earlier in this run, a "
+            "commit `repair <target>` each: they passed the gate, and this attempt "
+            "starts from them."
+        )
     if target.causes:
         # The sites are wherever the causes reach: no function to name.
         lines.extend(_render_causes(target, workspace))
