@@ -20,6 +20,10 @@ _CLAUDE_ALLOWED_TOOLS = (
     "Bash,Glob,Grep"
 )
 
+DEFAULT_MODEL = "claude-sonnet-5-5"
+"""Used when no model is given.  Claude Code's model names hold steady across its
+releases, so a fixed fallback stays valid."""
+
 
 class ClaudeCodeAgent(BaseAgentBinary):
     """Coding agent driver for Claude Code CLI."""
@@ -33,7 +37,7 @@ class ClaudeCodeAgent(BaseAgentBinary):
         extra_args: list[str] | None = None,
     ) -> None:
         self.binary = binary
-        self.model = model
+        self.model = model or DEFAULT_MODEL
         self.extra_args = extra_args or []
 
     @override
@@ -47,6 +51,7 @@ class ClaudeCodeAgent(BaseAgentBinary):
             self.binary,
             "-p",
             f"@{prompt_file.name}",
+            "--verbose",  # print mode streams JSON only with it
             "--output-format",
             "stream-json",
             "--permission-mode",

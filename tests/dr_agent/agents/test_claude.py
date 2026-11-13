@@ -6,6 +6,7 @@ import pytest
 
 from dr_agent.agents.claude import (
     _CLAUDE_ALLOWED_TOOLS,
+    DEFAULT_MODEL,
     ClaudeCodeAgent,
 )
 from dr_agent.command import CommandResult
@@ -31,6 +32,7 @@ def test_claude_code_agent_build_command_default_model(tmp_path: Path) -> None:
         "claude",
         "-p",
         f"@{prompt_file.name}",
+        "--verbose",
         "--output-format",
         "stream-json",
         "--permission-mode",
@@ -39,6 +41,8 @@ def test_claude_code_agent_build_command_default_model(tmp_path: Path) -> None:
         _CLAUDE_ALLOWED_TOOLS,
         "--add-dir",
         "/tmp",
+        "--model",
+        DEFAULT_MODEL,
     ]
 
 
@@ -46,7 +50,7 @@ def test_claude_code_agent_build_command_custom_model(tmp_path: Path) -> None:
     agent = ClaudeCodeAgent(
         binary="claude",
         model="claude-3-7-sonnet",
-        extra_args=["--verbose"],
+        extra_args=["--debug"],
     )
     prompt_file = tmp_path / ".prompts/prompt.md"
     cmd = agent.build_command(tmp_path, prompt_file)
@@ -54,6 +58,7 @@ def test_claude_code_agent_build_command_custom_model(tmp_path: Path) -> None:
         "claude",
         "-p",
         f"@{prompt_file.name}",
+        "--verbose",
         "--output-format",
         "stream-json",
         "--permission-mode",
@@ -64,7 +69,7 @@ def test_claude_code_agent_build_command_custom_model(tmp_path: Path) -> None:
         "/tmp",
         "--model",
         "claude-3-7-sonnet",
-        "--verbose",
+        "--debug",
     ]
 
 
