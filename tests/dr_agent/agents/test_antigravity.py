@@ -103,6 +103,12 @@ def test_antigravity_trajectory_parser() -> None:
         '"parameters":{"CommandLine":"cargo test"}}}}\n'
         '{"event":"step_update","step_update":{"step_type":"tool","state":"ERROR",'
         '"tool_name":"run_command"}}\n'
+        '{"event":"step_update","step_update":{"step_type":"agent_response",'
+        '"state":"DONE","usage":{"input_tokens":700,"output_tokens":200,'
+        '"cache_read_tokens":0,"total_tokens":900}}}\n'
+        '{"event":"step_update","step_update":{"step_type":"agent_response",'
+        '"state":"DONE","usage":{"input_tokens":500,"output_tokens":150,'
+        '"cache_read_tokens":400,"total_tokens":650}}}\n'
         '{"event":"result","result":{"status":"SUCCESS",'
         '"response":"Generated test vector and ran tests.",'
         '"total_cost_usd":0.0035,"usage":{"input_tokens":1200,"output_tokens":350,'
@@ -118,7 +124,7 @@ def test_antigravity_trajectory_parser() -> None:
     assert "[Final Result: SUCCESS]: Generated test vector and ran tests." in rendered
     assert "Antigravity Trajectory Summary:" in rendered
 
-    assert metrics.agent_steps_count == 1
+    assert metrics.agent_steps_count == 3
     assert metrics.tool_calls_count == 3
     assert metrics.tool_calls_breakdown == {
         "view_file": 1,
@@ -132,8 +138,9 @@ def test_antigravity_trajectory_parser() -> None:
     assert metrics.output_tokens == 350
     assert metrics.reasoning_tokens == 50
     assert metrics.cached_read_tokens == 400
-    assert metrics.total_tokens == 1550
+    assert metrics.total_tokens == 1550 + 400  # agy's total leaves cache reads out
+    assert metrics.peak_context_tokens == 500 + 400  # the largest call's input
 
     summary = AntigravityAgent.summarise_antigravity_events(sample_agy)
     assert "3 tool call(s): view_file, write_to_file, run_command" in summary
-    assert "1550 tokens" in summary
+    assert "1950 tokens" in summary

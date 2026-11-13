@@ -142,6 +142,7 @@ class AntigravityAgent(BaseAgentBinary):
         reasoning_tokens = 0
         cached_read_tokens = 0
         total_tokens = 0
+        peak_context_tokens = 0
         cost_usd = 0.0
 
         for line in stdout.splitlines():
@@ -165,6 +166,15 @@ class AntigravityAgent(BaseAgentBinary):
             elif event_type == "step_update":
                 step_data = data.get("step_update", {})
                 step_type = step_data.get("step_type")
+                # A step's usage is that of its one model call: what it read
+                # is the context at that point.
+                step_usage = step_data.get("usage")
+                if isinstance(step_usage, dict):
+                    peak_context_tokens = max(
+                        peak_context_tokens,
+                        int(step_usage.get("input_tokens", 0) or 0)
+                        + int(step_usage.get("cache_read_tokens", 0) or 0),
+                    )
 
                 if step_type == "user_input":
                     pass
@@ -227,16 +237,18 @@ class AntigravityAgent(BaseAgentBinary):
                 output_tokens = int(usage.get("output_tokens", 0))
                 reasoning_tokens = int(usage.get("thinking_tokens", 0))
                 cached_read_tokens = int(usage.get("cache_read_tokens", 0))
-                total_tokens = int(usage.get("total_tokens", 0)) or (
-                    input_tokens + output_tokens
-                )
+                # agy's own total leaves out the cache reads, which other
+                # harnesses count: add them, so totals compare across harnesses.
+                total_tokens = (
+                    int(usage.get("total_tokens", 0)) or (input_tokens + output_tokens)
+                ) + cached_read_tokens
                 cost_usd = float(res_data.get("total_cost_usd", 0.0) or 0.0)
 
         metrics = AgentMetrics(
             total_tokens=total_tokens,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            peak_context_tokens=total_tokens,
+            peak_context_tokens=peak_context_tokens,
             cached_read_tokens=cached_read_tokens,
             cached_write_tokens=0,
             reasoning_tokens=reasoning_tokens,
@@ -307,7 +319,9 @@ class AntigravityAgent(BaseAgentBinary):
                     tool_counts[name] = tool_counts.get(name, 0) + 1
             elif event_type == "result":
                 usage = data.get("result", {}).get("usage", {})
-                total_tokens = int(usage.get("total_tokens", 0))
+                total_tokens = int(usage.get("total_tokens", 0)) + int(
+                    usage.get("cache_read_tokens", 0)
+                )
 
         summary_parts: list[str] = []
         if tool_counts:
