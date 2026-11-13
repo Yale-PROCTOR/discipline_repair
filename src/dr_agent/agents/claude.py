@@ -118,6 +118,21 @@ class ClaudeCodeAgent(BaseAgentBinary):
             if event_type == "assistant":
                 agent_steps_count += 1
                 msg = event.get("message", {})
+                # The usage of one model call: all it read is the context then.
+                # A subagent's calls have their own context.
+                call = msg.get("usage") if isinstance(msg, dict) else None
+                if isinstance(call, dict) and not event.get("parent_tool_use_id"):
+                    peak_context_tokens = max(
+                        peak_context_tokens,
+                        sum(
+                            int(call.get(key, 0) or 0)
+                            for key in (
+                                "input_tokens",
+                                "cache_read_input_tokens",
+                                "cache_creation_input_tokens",
+                            )
+                        ),
+                    )
                 content = msg.get("content", []) if isinstance(msg, dict) else []
                 for item in content:
                     if not isinstance(item, dict):
@@ -185,10 +200,9 @@ class ClaudeCodeAgent(BaseAgentBinary):
                         + cached_read_tokens
                         + cached_write_tokens
                     )
-                    peak_context_tokens = total_input_tokens + cached_read_tokens
 
                 # `usage` counts the main agent only; `modelUsage` adds its
-                # subagents', per model.  Peak context stays the main agent's.
+                # subagents', per model.
                 per_model = event.get("modelUsage")
                 if isinstance(per_model, dict) and per_model:
                     summed: dict[str, int] = {}

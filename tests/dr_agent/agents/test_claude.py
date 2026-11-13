@@ -93,7 +93,9 @@ def test_claude_code_model_override_passed_through(
 def test_claude_trajectory_parser() -> None:
     sample_claude = (
         '{"type":"system","subtype":"init","cwd":"/tmp"}\n'
-        '{"type":"assistant","message":{"content":['
+        '{"type":"assistant","message":{"usage":{"input_tokens":300,'
+        '"cache_read_input_tokens":800,"cache_creation_input_tokens":200},'
+        '"content":['
         '{"type":"text","text":"Creating runner harness..."},'
         '{"type":"tool_use","name":"Write","input":{'
         '"file_path":"runner/src/main.rs","content":"fn main() {}"}}'
@@ -101,7 +103,9 @@ def test_claude_trajectory_parser() -> None:
         '{"type":"user","message":{"content":['
         '{"type":"tool_result","content":"File written","is_error":false}'
         "]}}\n"
-        '{"type":"assistant","message":{"content":['
+        '{"type":"assistant","message":{"usage":{"input_tokens":200,'
+        '"cache_read_input_tokens":1200,"cache_creation_input_tokens":100},'
+        '"content":['
         '{"type":"tool_use","name":"Bash","input":{"command":"cargo test"}}'
         "]}}\n"
         '{"type":"user","message":{"content":['
@@ -132,7 +136,7 @@ def test_claude_trajectory_parser() -> None:
     assert metrics.cached_write_tokens == 300
     assert metrics.reasoning_tokens == 25
     assert metrics.total_tokens == 500 + 120 + 2000 + 300
-    assert metrics.peak_context_tokens == 2500
+    assert metrics.peak_context_tokens == 200 + 1200 + 100  # the larger call
 
     summary = ClaudeCodeAgent.summarise_claude_events(sample_claude)
     assert "2 tool call(s): Write, Bash" in summary
@@ -142,6 +146,12 @@ def test_claude_trajectory_parser() -> None:
 def test_claude_tokens_include_the_subagents() -> None:
     """`usage` is the main agent's alone; `modelUsage` adds its subagents'."""
     sample = (
+        '{"type":"assistant","message":{"usage":{"input_tokens":4,'
+        '"cache_read_input_tokens":20000,"cache_creation_input_tokens":692},'
+        '"content":[]}}\n'
+        '{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"usage":{'
+        '"input_tokens":6,"cache_read_input_tokens":30000,'
+        '"cache_creation_input_tokens":5000},"content":[]}}\n'
         '{"type":"result","subtype":"success","total_cost_usd":0.12,"usage":{'
         '"input_tokens":4,"output_tokens":166,"cache_read_input_tokens":20692,'
         '"cache_creation_input_tokens":21130},"modelUsage":{'
@@ -159,4 +169,4 @@ def test_claude_tokens_include_the_subagents() -> None:
     assert metrics.cached_write_tokens == 32717
     assert metrics.reasoning_tokens == 127
     assert metrics.total_tokens == 10 + 439 + 42513 + 32717
-    assert metrics.peak_context_tokens == 4 + 20692
+    assert metrics.peak_context_tokens == 4 + 20000 + 692  # the main agent's
