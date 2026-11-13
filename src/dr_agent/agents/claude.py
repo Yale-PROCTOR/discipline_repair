@@ -187,6 +187,28 @@ class ClaudeCodeAgent(BaseAgentBinary):
                     )
                     peak_context_tokens = total_input_tokens + cached_read_tokens
 
+                # `usage` counts the main agent only; `modelUsage` adds its
+                # subagents', per model.  Peak context stays the main agent's.
+                per_model = event.get("modelUsage")
+                if isinstance(per_model, dict) and per_model:
+                    summed: dict[str, int] = {}
+                    for model in per_model.values():
+                        if isinstance(model, dict):
+                            for key, value in model.items():
+                                if isinstance(value, int):
+                                    summed[key] = summed.get(key, 0) + value
+                    total_input_tokens = summed.get("inputTokens", 0)
+                    total_output_tokens = summed.get("outputTokens", 0)
+                    cached_read_tokens = summed.get("cacheReadInputTokens", 0)
+                    cached_write_tokens = summed.get("cacheCreationInputTokens", 0)
+                    reasoning_tokens = summed.get("thinkingTokens", 0)
+                    total_tokens = (
+                        total_input_tokens
+                        + total_output_tokens
+                        + cached_read_tokens
+                        + cached_write_tokens
+                    )
+
         if is_jsonl:
             tools_summary = ", ".join(
                 f"{k}: {v}" for k, v in sorted(tool_counts.items())

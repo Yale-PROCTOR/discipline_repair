@@ -137,3 +137,26 @@ def test_claude_trajectory_parser() -> None:
     summary = ClaudeCodeAgent.summarise_claude_events(sample_claude)
     assert "2 tool call(s): Write, Bash" in summary
     assert "$0.0450" in summary
+
+
+def test_claude_tokens_include_the_subagents() -> None:
+    """`usage` is the main agent's alone; `modelUsage` adds its subagents'."""
+    sample = (
+        '{"type":"result","subtype":"success","total_cost_usd":0.12,"usage":{'
+        '"input_tokens":4,"output_tokens":166,"cache_read_input_tokens":20692,'
+        '"cache_creation_input_tokens":21130},"modelUsage":{'
+        '"claude-sonnet-5-5":{"inputTokens":8,"outputTokens":400,'
+        '"cacheReadInputTokens":40000,"cacheCreationInputTokens":30000,'
+        '"thinkingTokens":100},'
+        '"claude-haiku-5-5":{"inputTokens":2,"outputTokens":39,'
+        '"cacheReadInputTokens":2513,"cacheCreationInputTokens":2717,'
+        '"thinkingTokens":27}}}\n'
+    )
+    _, metrics = ClaudeCodeAgent.parse_claude_trajectory(sample)
+    assert metrics.input_tokens == 10
+    assert metrics.output_tokens == 439
+    assert metrics.cached_read_tokens == 42513
+    assert metrics.cached_write_tokens == 32717
+    assert metrics.reasoning_tokens == 127
+    assert metrics.total_tokens == 10 + 439 + 42513 + 32717
+    assert metrics.peak_context_tokens == 4 + 20692
