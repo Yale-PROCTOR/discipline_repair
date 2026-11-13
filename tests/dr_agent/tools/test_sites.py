@@ -165,6 +165,61 @@ def test_a_document_compares_as_the_report_it_was_rendered_from() -> None:
     assert Snapshot.of_document(document) == Snapshot.of(report)
 
 
+def _keyed(
+    line: int, at: str, text: str = "(*x).parent = y;"
+) -> AxmViolationOccurrence:
+    """A site whose cause is keyed by the text of its line, now at `at`."""
+    return _axm(line, AxmCause(by_site=at)).model_copy(
+        update={
+            "cause_keys": (f"write in src/model.rs: `{text}`",),
+            "cause_sites": ((at,),),
+        }
+    )
+
+
+def test_a_cause_keyed_by_its_line_is_named_and_identified_in_the_index() -> None:
+    document = _document(_keyed(19, "src/model.rs:30:5"))
+    assert document["causes"] == [
+        {
+            "cause": "write at src/model.rs:30:5: `(*x).parent = y;`",
+            "id": "write in src/model.rs: `(*x).parent = y;`",
+            "only_cause_of": 1,
+            "sites": ["src/report.rs:19:9"],
+        }
+    ]
+
+
+def test_a_moved_cause_is_neither_gone_nor_new() -> None:
+    """Lines added above the write move it; the check compares a document."""
+    start = json.loads(
+        render(
+            site_document(
+                InstrumentationReport(
+                    occurrences=(
+                        _keyed(19, "src/model.rs:30:5"),
+                        _keyed(20, "src/model.rs:8:5", "a = b;"),
+                    )
+                ),
+                observed="now",
+            )
+        )
+    )
+    now = Snapshot.of(
+        InstrumentationReport(occurrences=(_keyed(19, "src/model.rs:33:5"),))
+    )
+    progress = compare(Snapshot.of_document(start), now)
+    assert progress.causes_gone == ("write in src/model.rs: `a = b;`",)
+    assert progress.causes_new == ()
+    lines = summary(now, progress, since="the start").splitlines()
+    assert (
+        "  write at src/model.rs:8:5: `a = b;`: only cause of 1 of its 1 site" in lines
+    )
+    assert lines[-1] == (
+        "  write at src/model.rs:33:5: `(*x).parent = y;`: "
+        "only cause of 1 of its 1 site"
+    )
+
+
 def test_the_comparison_gives_the_gate_its_reasons() -> None:
     before = Snapshot.of(InstrumentationReport(occurrences=(_axm(19, WRITE_19),)))
     after = Snapshot.of(

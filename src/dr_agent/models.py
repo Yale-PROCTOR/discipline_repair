@@ -102,13 +102,24 @@ class RepairTarget(BaseModel):
     causes: tuple[str, ...] = ()
     """For a cause target, the causes to fix (as `Occurrence.causes_of` names them);
     `occurrences` are every site they are a cause of."""
+    names: tuple[str, ...] = ()
+    """How the agent reads `causes`, where they are now (`Occurrence.cause_name`);
+    empty when that is the causes themselves."""
 
     @property
     def label(self) -> str:
+        """What tells the target apart from the others, across the run's reports."""
         if self.causes:
             return " + ".join(self.causes)
         where = self.function or "<file>"
         return f"{normalise_path(self.file)}::{where}"
+
+    @property
+    def title(self) -> str:
+        """The target as the agent and the evidence name it."""
+        if self.names:
+            return " + ".join(self.names)
+        return self.label
 
     def removed_by_causes(self) -> int:
         """The sites fixing `causes` removes on its own: those with no other cause,

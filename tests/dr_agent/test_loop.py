@@ -18,7 +18,7 @@ import pytest
 from dr_agent import cargo
 from dr_agent import project as project_ops
 from dr_agent.agents.fake import FakeAgentBinary
-from dr_agent.artifacts import RunArtifacts, iteration_slug
+from dr_agent.artifacts import RunArtifacts
 from dr_agent.command import run_command
 from dr_agent.config import RunConfig
 from dr_agent.instrument import ReplayInstrumentation
@@ -834,7 +834,7 @@ class TestEvidence:
 
     @staticmethod
     def attempt(config: RunConfig, artifacts: RunArtifacts) -> Path:
-        return artifacts.root / "iterations" / iteration_slug(1, "src/lib.rs::<file>")
+        return artifacts.root / "iterations" / "01"
 
     def test_a_rejected_attempt_leaves_its_reasoning(
         self, config: RunConfig, tmp_path: Path
@@ -920,7 +920,7 @@ class TestEvidence:
         assert json.loads(second["sites.json"])["count"] == 2
         # The retry starts from the code before the rejected attempt.
         assert sources == ["// original\n", "// original\n"]
-        kept = sorted((tmp_path / "artifacts").glob("iterations/02-*/previous/*"))
+        kept = sorted((tmp_path / "artifacts").glob("iterations/02/previous/*"))
         assert [path.name for path in kept] == ["attempt.diff", "sites.json"]
 
     def test_the_occurrences_file_exists_only_while_the_agent_runs(
@@ -1087,6 +1087,49 @@ class TestCauseTargets:
             function="f",
             causes=(AxmCause(by_site=by),),
         )
+
+    @staticmethod
+    def keyed(line: int, at: str, text: str) -> AxmViolationOccurrence:
+        """A site whose cause is keyed by the text of its line, as a report with
+        the source at hand keys it."""
+        return TestCauseTargets.site(line, at).model_copy(
+            update={
+                "cause_keys": (f"write in src/lib.rs: `{text}`",),
+                "cause_sites": ((at,),),
+            }
+        )
+
+    def test_an_abandoned_cause_stays_abandoned_when_a_repair_moves_it(
+        self, config: RunConfig
+    ) -> None:
+        """Another repair adds lines above it: it is the same write, not a new one."""
+        stuck = self.keyed
+        start = InstrumentationReport(
+            occurrences=(
+                stuck(1, "src/lib.rs:20:5", "b = 2;"),
+                stuck(2, "src/lib.rs:20:5", "b = 2;"),
+                stuck(3, "src/lib.rs:9:5", "a = 1;"),
+            )
+        )
+        moved = InstrumentationReport(
+            occurrences=(
+                stuck(1, "src/lib.rs:23:5", "b = 2;"),
+                stuck(2, "src/lib.rs:23:5", "b = 2;"),
+            )
+        )
+        agent = FakeAgentBinary(edits("// fixed\n"))
+        result = run_repair(
+            config.model_copy(update={"max_attempts_per_target": 1}),
+            tools=[AxmViolationTool(ReplayInstrumentation([start, start, moved]))],
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert [record.target.title for record in result.iterations] == [
+            "write at src/lib.rs:20:5: `b = 2;`",
+            "write at src/lib.rs:9:5: `a = 1;`",
+        ]
+        assert result.unrepaired == ("write at src/lib.rs:20:5: `b = 2;`",)
+        assert "Cause: write at src/lib.rs:20:5: `b = 2;`\n" in agent.prompts[0]
 
     def test_another_scope_can_be_set(self, config: RunConfig) -> None:
         before = InstrumentationReport(occurrences=(self.site(1, "src/lib.rs:9:5"),))

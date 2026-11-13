@@ -11,7 +11,7 @@ from pathlib import Path
 from dr_agent import cargo
 from dr_agent import project as project_ops
 from dr_agent.agents.base import AgentBinary
-from dr_agent.artifacts import RunArtifacts, iteration_slug
+from dr_agent.artifacts import RunArtifacts
 from dr_agent.config import RunConfig
 from dr_agent.gate import evaluate
 from dr_agent.instrument import InstrumentationError
@@ -230,7 +230,8 @@ def _iterate(
     failures: dict[str, int] = {}
     # The last rejected attempt per target, handed to its retry.
     rejected: dict[str, PreviousAttempt] = {}
-    abandoned: set[str] = set()
+    # Abandoned targets by label, with their title when abandoned.
+    abandoned: dict[str, str] = {}
 
     for attempt_count in itertools.count(1):
         if current.is_clean:
@@ -254,7 +255,7 @@ def _iterate(
             "[%s] iteration %d: %s (attempt %d)",
             tool.name,
             index,
-            target.label,
+            target.title,
             attempt,
         )
 
@@ -270,7 +271,7 @@ def _iterate(
         )
         # Written before the agent runs, so an attempt cut short by a kill still
         # has its prompt and the transcript streamed so far.
-        where = f"iterations/{iteration_slug(index, target.label)}"
+        where = f"iterations/{index:02d}"
         transcript: Path | None = None
         if artifacts is not None:
             artifacts.write(f"{where}/prompt.md", prompt)
@@ -362,7 +363,7 @@ def _iterate(
             failures.pop(target.label, None)
             rejected.pop(target.label, None)
             if checkpoints_enabled:
-                project_ops.checkpoint(workspace, f"{REPAIR_CHECKPOINT}{target.label}")
+                project_ops.checkpoint(workspace, f"{REPAIR_CHECKPOINT}{target.title}")
             continue
 
         logger.info("[%s] rejected: %s", tool.name, "; ".join(verdict.reasons))
@@ -382,10 +383,10 @@ def _iterate(
             logger.warning(
                 "[%s] abandoning %s after %d attempt(s)",
                 tool.name,
-                target.label,
+                target.title,
                 attempt,
             )
-            abandoned.add(target.label)
+            abandoned[target.label] = target.title
 
     tool.teardown_workspace(workspace)
     agent.teardown_workspace(workspace)
@@ -396,7 +397,7 @@ def _iterate(
         baseline=baseline,
         final=current,
         iterations=tuple(iterations),
-        unrepaired=tuple(sorted(abandoned)),
+        unrepaired=tuple(sorted(abandoned.values())),
     )
 
 

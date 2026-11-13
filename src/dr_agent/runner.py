@@ -294,7 +294,7 @@ def _report(result: RunResult) -> None:
 
     for record in result.iterations:
         index = record.index
-        label = record.target.label
+        label = record.target.title
         verdict = record.verdict
         status = "accepted" if verdict and verdict.accepted else "rejected"
         detail = "; ".join(verdict.reasons) if verdict and verdict.reasons else ""

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,8 +16,6 @@ logger = logging.getLogger(__name__)
 
 LOG_NAME = "dr-agent.log"
 DEFAULT_LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s:%(lineno)d | %(message)s"
-
-_UNSAFE = re.compile(r"[^A-Za-z0-9]+")
 
 
 def setup_logging(
@@ -35,11 +32,6 @@ def setup_logging(
         stream=stream,
         force=force,
     )
-
-
-def iteration_slug(index: int, label: str) -> str:
-    """A directory name for one iteration, ordered and filesystem-safe."""
-    return f"{index:02d}-{_UNSAFE.sub('_', label).strip('_')}"
 
 
 @contextmanager

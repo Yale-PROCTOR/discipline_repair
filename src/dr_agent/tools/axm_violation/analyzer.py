@@ -25,8 +25,11 @@ from dr_agent.tools.axm_violation.discipline import (
     AxmCause,
     AxmViolationOccurrence,
     cause_key,
+    cause_location,
+    source_line,
 )
 from dr_agent.tools.base import Instrumentation, Span, normalise_path
+from dr_agent.tools.sites import split_location
 
 logger = logging.getLogger(__name__)
 
@@ -292,9 +295,12 @@ def build_report(
     The tool logs a line per dynamic hit, in no particular order; sites are sorted
     positionally.  A site's function is recovered from its first record's backtrace
     alone, and its distinct causes are collected, sorted by position, and kept up
-    to `MAX_CAUSES`, with where each one is fixed (`cause_keys`) for all of them:
-    memory and time then follow the number of sites and causes, not of hits.
+    to `MAX_CAUSES`, with where each one is fixed (`cause_keys`, `cause_sites`)
+    for all of them: memory and time then follow the number of sites and causes,
+    not of hits.  A cause is keyed by the text of its line, read under `root` as
+    the report is built, so that it keeps its key when lines move.
     """
+    lines = _SourceLines(root)
     first: dict[tuple[str, int, int], _Record] = {}
     causes: dict[tuple[str, int, int], set[AxmCause]] = {}
     for raw in records:
@@ -315,6 +321,11 @@ def build_report(
         )
         group = (record.file, function, record.column)
         site_causes = sorted(causes.get(site, ()), key=_cause_order)
+        keyed: dict[str, dict[str, None]] = {}
+        for cause in site_causes:
+            location = cause_location(cause)
+            key = cause_key(cause, lines.at(location))
+            keyed.setdefault(key, {})[location] = None
         occurrences.append(
             AxmViolationOccurrence(
                 file=Path(record.file),
@@ -322,7 +333,8 @@ def build_report(
                 access=record.access,
                 causes=tuple(site_causes[:MAX_CAUSES]),
                 more_causes=max(len(site_causes) - MAX_CAUSES, 0),
-                cause_keys=tuple(dict.fromkeys(map(cause_key, site_causes))),
+                cause_keys=tuple(keyed),
+                cause_sites=tuple(tuple(where) for where in keyed.values()),
                 function=function,
                 ordinal=ordinals[group],
             )
@@ -330,6 +342,30 @@ def build_report(
         ordinals[group] += 1
 
     return InstrumentationReport(occurrences=tuple(occurrences))
+
+
+class _SourceLines:
+    """The lines of the project's files, read once each, as `cause_key` takes them."""
+
+    def __init__(self, root: Path | None) -> None:
+        self._root = root
+        self._files: dict[str, list[str] | None] = {}
+
+    def at(self, location: str) -> str | None:
+        """The line `location` (`file:line:column`) is on; None when unknown."""
+        file, line, _ = split_location(location)
+        if self._root is None or line is None or not file:
+            return None
+        if file not in self._files:
+            try:
+                text = (self._root / file).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                text = None
+            self._files[file] = text.splitlines() if text is not None else None
+        content = self._files[file]
+        if content is None or not 0 < line <= len(content):
+            return None
+        return source_line(content[line - 1]) or None
 
 
 class AxmViolationAnalyzer(Instrumentation):

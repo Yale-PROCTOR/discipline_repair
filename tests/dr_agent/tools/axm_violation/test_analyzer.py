@@ -290,6 +290,78 @@ class TestBuildReport:
         assert occ.causes == (AxmCause(by_site="src/main.rs:20:5"),)
 
 
+def project_with(tmp_path: Path, lines: Mapping[int, str]) -> Path:
+    """A project whose `src/main.rs` has `lines` (by number) and blanks between."""
+    text = [""] * max(lines)
+    for number, line in lines.items():
+        text[number - 1] = line
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "src" / "main.rs").write_text("\n".join(text) + "\n")
+    return tmp_path
+
+
+class TestCauseKeys:
+    """A cause is told apart by the text of its line, so that moving it keeps it."""
+
+    def test_a_cause_is_keyed_by_the_text_of_its_line(self, tmp_path: Path) -> None:
+        root = project_with(tmp_path, {20: "    (*p).next  =  q;"})
+        occ = build_report([nested_record(26, 26)], root=root).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.causes_of() == ("write in src/main.rs: `(*p).next = q;`",)
+        assert occ.cause_locations() == (("src/main.rs:20:5",),)
+        assert occ.causes[0].by_site == "src/main.rs:20:5"
+
+    def test_a_moved_line_keeps_its_key(self, tmp_path: Path) -> None:
+        before = project_with(tmp_path / "a", {20: "(*p).next = q;"})
+        after = project_with(tmp_path / "b", {23: "(*p).next = q;"})
+        keys = [
+            build_report([nested_record(26, 26, by_line=line)], root=root)
+            .occurrences[0]
+            .causes_of()
+            for line, root in ((20, before), (23, after))
+        ]
+        assert keys[0] == keys[1]
+
+    def test_identical_lines_are_one_cause_at_each_location(
+        self, tmp_path: Path
+    ) -> None:
+        root = project_with(tmp_path, {20: "(*x).parent = y;", 30: "(*x).parent = y;"})
+        records = [nested_record(26, 26, by_line=20), nested_record(26, 26, by_line=30)]
+        occ = build_report(records, root=root).occurrences[0]
+        assert isinstance(occ, AxmViolationOccurrence)
+        assert occ.causes_of() == ("write in src/main.rs: `(*x).parent = y;`",)
+        assert occ.cause_locations() == (("src/main.rs:20:5", "src/main.rs:30:5"),)
+        assert [cause.by_site for cause in occ.causes] == [
+            "src/main.rs:20:5",
+            "src/main.rs:30:5",
+        ]
+
+    def test_an_unknown_line_keys_the_cause_by_its_location(
+        self, tmp_path: Path
+    ) -> None:
+        """No source to read, a line past the end, or a blank one."""
+        root = project_with(tmp_path, {20: "   "})
+        for by_line in (20, 99):
+            occ = build_report(
+                [nested_record(26, 26, by_line=by_line)], root=root
+            ).occurrences[0]
+            assert occ.causes_of() == (f"write at src/main.rs:{by_line}:5",)
+        occ = build_report([nested_record(26, 26)]).occurrences[0]
+        assert occ.causes_of() == ("write at src/main.rs:20:5",)
+
+    def test_a_field_cause_is_keyed_by_its_line_too(self, tmp_path: Path) -> None:
+        root = project_with(tmp_path, {27: "let hdr = &mut (*b).hdr;"})
+        raw = {
+            "access": "Read",
+            "site": {"file": "src/main.rs", "line": 30, "column": 12},
+            "outside": {"file": "src/main.rs", "line": 27, "column": 26},
+        }
+        occ = build_report([raw], root=root).occurrences[0]
+        assert occ.causes_of() == (
+            "outside the field borrowed in src/main.rs: `let hdr = &mut (*b).hdr;`",
+        )
+
+
 class TestCauses:
     def test_a_repeated_cause_is_listed_once(self) -> None:
         occ = build_report([nested_record(26, 26)] * 5).occurrences[0]

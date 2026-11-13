@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -134,6 +135,18 @@ class Occurrence(BaseModel):
         """What made this site a violation, one entry per distinct cause, for tools
         that record it; a site goes away once every cause of it is fixed."""
         return ()
+
+    def cause_locations(self) -> tuple[tuple[str, ...], ...]:
+        """Where each of `causes_of` is now, in the same order: as many locations
+        as the places a cause stands for."""
+        return tuple(() for _ in self.causes_of())
+
+    @classmethod
+    def cause_name(cls, cause: str, locations: Sequence[str]) -> str:
+        """How the agent reads `cause`, now at `locations`.  `cause` itself is
+        what tells causes apart, from one report to the next."""
+        del locations
+        return cause
 
     def has_unlisted_causes(self) -> bool:
         """Whether the tool observed causes beyond `causes_of`."""

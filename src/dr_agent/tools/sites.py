@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +50,7 @@ def render(document: dict[str, Any]) -> str:
 def _target(target: RepairTarget) -> dict[str, Any]:
     named: dict[str, Any] = {}
     if target.causes:
-        named["causes"] = list(target.causes)
+        named["causes"] = list(target.names or target.causes)
     named["file"] = normalise_path(target.file)
     if target.function is not None:
         named["function"] = target.function
@@ -74,9 +74,13 @@ def position(occurrence: Occurrence) -> tuple[str, int, int, str]:
 def cause_index(occurrences: Iterable[Occurrence]) -> list[dict[str, Any]]:
     """The sites by cause, the cause that is the only one of the most sites first.
 
-    `only_cause_of` counts the sites fixing that cause alone would remove, as far
-    as the tool listed their causes: a site with unlisted causes is not counted.
+    `cause` is the cause as the agent reads it (`Occurrence.cause_name`), and `id`
+    what tells it apart, when that differs.  `only_cause_of` counts the sites
+    fixing that cause alone would remove, as far as the tool listed their causes:
+    a site with unlisted causes is not counted.
     """
+    occurrences = tuple(occurrences)
+    names = cause_names(occurrences)
     sites: dict[str, list[str]] = {}
     only: Counter[str] = Counter()
     for occurrence in occurrences:
@@ -87,9 +91,40 @@ def cause_index(occurrences: Iterable[Occurrence]) -> list[dict[str, Any]]:
             only[keys[0]] += 1
     ordered = sorted(sites, key=lambda key: (-only[key], -len(sites[key]), key))
     return [
-        {"cause": key, "only_cause_of": only[key], "sites": sites[key]}
+        {
+            "cause": names[key],
+            **({"id": key} if names[key] != key else {}),
+            "only_cause_of": only[key],
+            "sites": sites[key],
+        }
         for key in ordered
     ]
+
+
+def cause_id(entry: Mapping[str, Any]) -> str:
+    """What tells the cause of a `cause_index` entry apart."""
+    return str(entry.get("id") or entry["cause"])
+
+
+def cause_names(occurrences: Iterable[Occurrence]) -> dict[str, str]:
+    """Each cause of `occurrences` as the agent reads it, at every location it
+    has among them."""
+    locations: dict[str, dict[str, None]] = {}
+    namer: dict[str, type[Occurrence]] = {}
+    for occurrence in occurrences:
+        keys = occurrence.causes_of()
+        for key, where in zip(keys, occurrence.cause_locations(), strict=True):
+            locations.setdefault(key, {}).update(dict.fromkeys(where))
+            namer.setdefault(key, type(occurrence))
+    return {
+        key: namer[key].cause_name(key, sorted(where, key=_location_order))
+        for key, where in locations.items()
+    }
+
+
+def _location_order(location: str) -> tuple[str, int, int]:
+    file, line, column = split_location(location)
+    return file, line if line is not None else -1, column if column is not None else -1
 
 
 # Comparing two views ------------------------------------------------------------------
@@ -103,6 +138,8 @@ class Snapshot:
     causes: Mapping[str, tuple[int, int]]
     """Per cause: the sites it is the only cause of, and all its sites."""
     hidden: tuple[ConcealedSite, ...] = ()
+    names: Mapping[str, str] = field(default_factory=dict)
+    """Per cause, how the agent reads it, when that differs from the cause."""
 
     @classmethod
     def of(cls, report: InstrumentationReport) -> Snapshot:
@@ -128,15 +165,20 @@ class Snapshot:
         index: Iterable[Mapping[str, Any]],
         hidden: Iterable[ConcealedSite],
     ) -> Snapshot:
+        entries = [entry for entry in index if "cause" in entry]
         causes = {
-            str(entry["cause"]): (
+            cause_id(entry): (
                 int(entry.get("only_cause_of") or 0),
                 len(entry.get("sites") or ()),
             )
-            for entry in index
-            if "cause" in entry
+            for entry in entries
         }
-        return cls(count=count, causes=causes, hidden=tuple(hidden))
+        names = {
+            cause_id(entry): str(entry["cause"])
+            for entry in entries
+            if cause_id(entry) != entry["cause"]
+        }
+        return cls(count=count, causes=causes, hidden=tuple(hidden), names=names)
 
 
 def _concealed(entry: Any) -> ConcealedSite | None:
@@ -285,7 +327,8 @@ def _count(count: int) -> str:
 
 def _cause(key: str, snapshot: Snapshot) -> str:
     only, sites = snapshot.causes[key]
-    return f"{key}: only cause of {only} of its {_count(sites)}"
+    name = snapshot.names.get(key, key)
+    return f"{name}: only cause of {only} of its {_count(sites)}"
 
 
 def _causes(title: str, keys: tuple[str, ...], snapshot: Snapshot) -> list[str]:

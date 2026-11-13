@@ -187,10 +187,16 @@ def _render_causes(target: RepairTarget, workspace: Path) -> list[str]:
     else:
         effect = f"{removed} of the {_sites(count)} {of}; the others have more causes"
     return [
-        f"{title}: " + ", ".join(f"`{cause}`" for cause in target.causes),
+        f"{title}: "
+        + ", ".join(_quoted(cause) for cause in target.names or target.causes),
         f"File: `{workspace / target.file}` (where {where})",
         f"As far as the analysis shows, fixing {pronoun} removes {effect}.",
     ]
+
+
+def _quoted(cause: str) -> str:
+    """`cause` in backticks, unless it quotes code of its own."""
+    return cause if "`" in cause else f"`{cause}`"
 
 
 def _sites(count: int) -> str:

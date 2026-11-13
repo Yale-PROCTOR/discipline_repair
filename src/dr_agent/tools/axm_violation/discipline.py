@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
@@ -15,7 +17,13 @@ from dr_agent.tools.base import (
     Occurrence,
     check_script,
 )
-from dr_agent.tools.sites import cause_index, position, split_location
+from dr_agent.tools.sites import (
+    cause_id,
+    cause_index,
+    cause_names,
+    position,
+    split_location,
+)
 
 if TYPE_CHECKING:
     from dr_agent.models import InstrumentationReport, TargetScope
@@ -102,12 +110,14 @@ of pointers as made at their `_site`s (a variable assigned in several places app
 once per assignment), and `more_causes` counts the rest.
 
 `causes`, at the top level of the file, groups them: one entry per write (or field),
-whatever the pointers, sorted by `only_cause_of`, highest first. `cause` names it:
-`write at <by_site>`, or `outside the field borrowed at <outside>`. `only_cause_of`
-counts the sites fixing it alone removes, and `sites` lists the locations of all the
-sites it is a cause of. A site goes away once every cause of it is fixed. So a site's
-cause objects that belong to a cause are those whose `by_site` (or `outside`) is that
-cause's location; `target` names the target's causes this way. `hidden` lists the
+whatever the pointers, sorted by `only_cause_of`, highest first. `cause` names it by
+where it is and the text of its line: `write at <by_site>: `<line>``, or `outside the
+field borrowed at <outside>: `<line>``. Identical lines in a file are one cause,
+listed at each of their locations. `only_cause_of` counts the sites fixing it alone
+removes, and `sites` lists the locations of all the sites it is a cause of. A site
+goes away once every cause of it is fixed. So a site's cause objects that belong to a
+cause are those whose `by_site` (or `outside`) is one of that cause's locations;
+`target` names the target's causes this way. `hidden` lists the
 places the analysis cannot see through (see the constraints), and `observed` says when
 the sites were observed.
 
@@ -115,9 +125,10 @@ The check (`.scripts/check_axm.sh`) runs the analysis: it builds the crate and r
 test suite under it, but does not tell whether the tests pass. It prints the count
 against the start of the attempt, the causes gone and new, and the causes now; every
 site goes to `.prompts/check.json`, in the same form as `.prompts/sites.json`. A
-cause is named by the line of its write, so an edit that adds or removes lines above
-it renames it: it shows as gone and as new, with the same sites. Take a cause as fixed
-only when its sites are gone too; the count is what the gate judges.
+cause is told apart by the text of its line (its `id`), not by where it is: an edit
+that moves the line keeps the cause, at its new location, while an edit that changes
+the line's text makes it a new cause. Take a cause as fixed only when its sites are
+gone too; the count is what the gate judges.
 
 ## Repairing
 
@@ -261,14 +272,62 @@ def _cause(cause: AxmCause) -> str:
     return f"{line} through {writer}" if writer else line
 
 
-def cause_key(cause: AxmCause) -> str:
+def cause_location(cause: AxmCause) -> str:
     """Where a cause is fixed: the invalidating write, or the field the access
     left; "" when the analyzer recorded neither."""
-    if cause.by_site:
-        return f"write at {cause.by_site}"
-    if cause.outside:
-        return f"outside the field borrowed at {cause.outside}"
-    return ""
+    return cause.by_site or cause.outside
+
+
+def cause_key(cause: AxmCause, line: str | None = None) -> str:
+    """What tells a cause apart: the text of the `line` its location is on, in
+    its file, so that it keeps its key when lines move; the location itself when
+    the line is not known.  Identical lines in a file are one cause.  "" when
+    the analyzer recorded no location."""
+    location = cause_location(cause)
+    if not location:
+        return ""
+    kind = "write" if cause.by_site else _OUTSIDE
+    if line:
+        file, _, _ = split_location(location)
+        return f"{kind} in {file}: `{line}`"
+    return f"{kind} at {location}"
+
+
+def source_line(text: str) -> str:
+    """A line as `cause_key` takes it: its whitespace collapsed."""
+    return " ".join(text.split())
+
+
+_OUTSIDE = "outside the field borrowed"
+
+_BY_TEXT = re.compile(rf"^(write|{_OUTSIDE}) in (.+?): `(.*)`$")
+
+
+def name_cause(key: str, locations: Sequence[str]) -> str:
+    """`write at <locations>: `<line>``, from a `cause_key` and where the cause is
+    now; the key itself when it is a location already."""
+    match = _BY_TEXT.match(key)
+    if match is None or not locations:
+        return key
+    kind, file, line = match.groups()
+    first, *rest = locations
+    shown = [first, *(_within(location, file) for location in rest)]
+    return f"{kind} at {', '.join(shown)}: `{line}`"
+
+
+def cause_file(key: str) -> str:
+    """The file a `cause_key` is in."""
+    match = _BY_TEXT.match(key)
+    if match is not None:
+        return match.group(2)
+    file, _, _ = split_location(key.rpartition(" at ")[2])
+    return file
+
+
+def _within(location: str, file: str) -> str:
+    """`line:column` of a location in `file`, the location otherwise."""
+    prefix = f"{file}:"
+    return location.removeprefix(prefix)
 
 
 class AxmViolationOccurrence(Occurrence):
@@ -283,6 +342,8 @@ class AxmViolationOccurrence(Occurrence):
     """`cause_key` of every distinct cause, including those beyond `causes`: many
     of those differ only in the pointers, not in where they are fixed.  None when
     the report did not record them (then only `causes` is known)."""
+    cause_sites: tuple[tuple[str, ...], ...] | None = None
+    """Where each of `cause_keys` is (`cause_location`), in the same order."""
 
     def details(self, indent: str = "  ") -> str:
         """The access and its causes, one per line, without the site.
@@ -325,6 +386,7 @@ class AxmViolationOccurrence(Occurrence):
             record.pop("more_causes", None)
         # Already in the cause index of the document the record goes to.
         record.pop("cause_keys", None)
+        record.pop("cause_sites", None)
         return record
 
     def _keys(self) -> tuple[str, ...]:
@@ -332,9 +394,30 @@ class AxmViolationOccurrence(Occurrence):
             return self.cause_keys
         return tuple(dict.fromkeys(cause_key(cause) for cause in self.causes))
 
+    def _sites(self) -> tuple[tuple[str, ...], ...]:
+        if self.cause_keys is not None and self.cause_sites is not None:
+            return self.cause_sites
+        where: dict[str, dict[str, None]] = {key: {} for key in self._keys()}
+        for cause in self.causes:
+            where.setdefault(cause_key(cause), {})[cause_location(cause)] = None
+        return tuple(tuple(locations) for locations in where.values())
+
     @override
     def causes_of(self) -> tuple[str, ...]:
         return tuple(key for key in self._keys() if key)
+
+    @override
+    def cause_locations(self) -> tuple[tuple[str, ...], ...]:
+        return tuple(
+            locations
+            for key, locations in zip(self._keys(), self._sites(), strict=True)
+            if key
+        )
+
+    @override
+    @classmethod
+    def cause_name(cls, cause: str, locations: Sequence[str]) -> str:
+        return name_cause(cause, locations)
 
     @override
     def has_unlisted_causes(self) -> bool:
@@ -348,7 +431,7 @@ _CAUSE_GUIDANCE = """\
 
 The target is a cause: its sites go away when it is fixed, wherever they are. Start
 from the pointer used at its sites and where it was made: the `_site` locations of
-the cause objects whose `by_site` (or `outside`) is the target's location, in
+the cause objects whose `by_site` (or `outside`) is one of the target's locations, in
 `{sites}`; for a write, also where the writing pointer was made. Follow a pointer
 into the caller when it was passed in, and fix the overlap where it starts. The other
 causes of the target's sites are in scope too: fixing them is what removes the sites
@@ -425,7 +508,7 @@ class AxmViolationTool(DisciplineTool):
                 by_cause.setdefault(key, []).append(site)
 
         groups: list[tuple[str, ...]] = [
-            (entry["cause"],) for entry in cause_index(sites) if entry["only_cause_of"]
+            (cause_id(entry),) for entry in cause_index(sites) if entry["only_cause_of"]
         ]
         together: set[tuple[str, ...]] = {
             keys
@@ -433,7 +516,8 @@ class AxmViolationTool(DisciplineTool):
             if len(keys := site.causes_of()) > 1 and not site.has_unlisted_causes()
         }
         groups.extend(sorted(together, key=lambda keys: (len(keys), keys)))
-        return tuple(_cause_target(keys, by_cause) for keys in groups)
+        names = cause_names(sites)
+        return tuple(_cause_target(keys, by_cause, names) for keys in groups)
 
     @override
     def target_guidance(self, target: RepairTarget) -> str:
@@ -448,18 +532,20 @@ class AxmViolationTool(DisciplineTool):
 
 
 def _cause_target(
-    keys: tuple[str, ...], by_cause: dict[str, list[Occurrence]]
+    keys: tuple[str, ...],
+    by_cause: dict[str, list[Occurrence]],
+    names: dict[str, str],
 ) -> RepairTarget:
     """The target of fixing `keys`: every site they are a cause of."""
     members: dict[str, Occurrence] = {}
     for key in keys:
         for site in by_cause[key]:
             members.setdefault(site.key(), site)
-    location = keys[0].rpartition(" at ")[2]
-    file, _, _ = split_location(location)
+    shown = tuple(names[key] for key in keys)
     return RepairTarget(
-        file=Path(file),
+        file=Path(cause_file(keys[0])),
         function=None,
         occurrences=tuple(sorted(members.values(), key=position)),
         causes=keys,
+        names=shown if shown != keys else (),
     )

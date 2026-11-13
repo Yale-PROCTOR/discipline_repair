@@ -322,6 +322,34 @@ class TestCauseTargets:
         assert targets[0].function is None
         assert targets[0].label == "write at src/model.rs:95:9"
 
+    def test_a_cause_keyed_by_its_line_is_named_where_it_is_now(self) -> None:
+        """The key tells the target apart; the agent reads its locations."""
+        key = "write in src/model.rs: `(*x).parent = y;`"
+        site = AxmViolationOccurrence(
+            file=Path("src/report.rs"),
+            span=Span(line=1, column=9),
+            causes=(
+                AxmCause(by_site="src/model.rs:30:5"),
+                AxmCause(by_site="src/model.rs:12:5"),
+            ),
+            cause_keys=(key,),
+            cause_sites=(("src/model.rs:30:5", "src/model.rs:12:5"),),
+        )
+        (target,) = AxmViolationTool(DummyInstrumentation()).targets(
+            InstrumentationReport(occurrences=(site,)), scope="cause"
+        )
+        assert target.label == key
+        assert target.title == "write at src/model.rs:12:5, 30:5: `(*x).parent = y;`"
+        assert target.file == Path("src/model.rs")
+
+    def test_a_cause_keyed_by_its_location_is_named_by_it(self) -> None:
+        report = InstrumentationReport(occurrences=(_site(1, WRITE_A),))
+        (target,) = AxmViolationTool(DummyInstrumentation()).targets(
+            report, scope="cause"
+        )
+        assert target.title == target.label == "write at src/model.rs:19:5"
+        assert target.names == ()
+
     def test_a_cause_no_site_has_alone_is_no_target_by_itself(self) -> None:
         """Fixing it alone removes nothing, which the gate rejects."""
         report = InstrumentationReport(occurrences=(_site(1, WRITE_A, WRITE_B),))

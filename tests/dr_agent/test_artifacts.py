@@ -10,7 +10,6 @@ from pathlib import Path
 from dr_agent.artifacts import (
     LOG_NAME,
     RunArtifacts,
-    iteration_slug,
     redirect_streams,
     setup_logging,
 )
@@ -101,7 +100,7 @@ class TestRedirect:
 class TestPaths:
     def test_nested_parents_are_created(self, tmp_path: Path) -> None:
         artifacts = RunArtifacts(tmp_path / "run")
-        assert artifacts.write("iterations/01-a/prompt.md", "hello").read_text() == (
+        assert artifacts.write("iterations/01/prompt.md", "hello").read_text() == (
             "hello"
         )
 
@@ -114,12 +113,3 @@ class TestPaths:
         artifacts = RunArtifacts(tmp_path / "run")
         target = artifacts.write_model("config.json", config)
         assert json.loads(target.read_text())["max_attempts_per_target"] == 2
-
-
-class TestIterationSlug:
-    def test_slugs_sort_in_iteration_order(self) -> None:
-        labels = [iteration_slug(i, "src/lib.rs::f") for i in (2, 10, 1)]
-        assert sorted(labels)[0].startswith("01-")
-
-    def test_path_separators_do_not_become_directories(self) -> None:
-        assert "/" not in iteration_slug(1, "src/lib.rs::cp_inflate")
