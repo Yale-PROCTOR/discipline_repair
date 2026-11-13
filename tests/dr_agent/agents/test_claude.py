@@ -6,6 +6,7 @@ import pytest
 
 from dr_agent.agents.claude import (
     _CLAUDE_ALLOWED_TOOLS,
+    _CLAUDE_TOOLS,
     DEFAULT_MODEL,
     ClaudeCodeAgent,
 )
@@ -37,8 +38,12 @@ def test_claude_code_agent_build_command_default_model(tmp_path: Path) -> None:
         "stream-json",
         "--permission-mode",
         "dontAsk",
+        "--tools",
+        _CLAUDE_TOOLS,
         "--allowed-tools",
         _CLAUDE_ALLOWED_TOOLS,
+        "--strict-mcp-config",
+        "--disable-slash-commands",
         "--add-dir",
         "/tmp",
         "--model",
@@ -63,8 +68,12 @@ def test_claude_code_agent_build_command_custom_model(tmp_path: Path) -> None:
         "stream-json",
         "--permission-mode",
         "dontAsk",
+        "--tools",
+        _CLAUDE_TOOLS,
         "--allowed-tools",
         _CLAUDE_ALLOWED_TOOLS,
+        "--strict-mcp-config",
+        "--disable-slash-commands",
         "--add-dir",
         "/tmp",
         "--model",

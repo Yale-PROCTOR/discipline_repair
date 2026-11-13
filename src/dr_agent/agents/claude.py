@@ -13,11 +13,18 @@ logger = logging.getLogger(__name__)
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
+_CLAUDE_SUBAGENT_TOOLS = "Task,TaskStop,ListAgents,SendMessage"
+"""Start subagents, and stop, list or follow up with them."""
+
+_CLAUDE_TOOLS = f"Bash,Edit,Glob,Grep,Read,Write,{_CLAUDE_SUBAGENT_TOOLS}"
+"""The only tools the agent sees: those a repair uses.  The rest (web, scheduling,
+worktrees, workflows, ...) would cost a turn to be refused."""
+
 _CLAUDE_ALLOWED_TOOLS = (
     "Read(./**),Read(/tmp/**),"
     "Write(./**),Write(/tmp/**),"
     "Edit(./**),Edit(/tmp/**),"
-    "Bash,Glob,Grep"
+    f"Bash,Glob,Grep,{_CLAUDE_SUBAGENT_TOOLS}"
 )
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
@@ -56,8 +63,12 @@ class ClaudeCodeAgent(BaseAgentBinary):
             "stream-json",
             "--permission-mode",
             "dontAsk",
+            "--tools",
+            _CLAUDE_TOOLS,
             "--allowed-tools",
             _CLAUDE_ALLOWED_TOOLS,
+            "--strict-mcp-config",  # no MCP servers: none from the account either
+            "--disable-slash-commands",
             "--add-dir",
             "/tmp",
         ]
