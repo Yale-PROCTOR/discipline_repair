@@ -27,7 +27,7 @@ def test_get_agent_factory() -> None:
     agy = get_agent("antigravity")
     assert isinstance(agy, AntigravityAgent)
     assert agy.name == "antigravity"
-    assert agy.model == "gemini-3.7-flash-low"
+    assert agy.model is None
 
     fake = get_agent("fake")
     assert isinstance(fake, FakeAgentBinary)

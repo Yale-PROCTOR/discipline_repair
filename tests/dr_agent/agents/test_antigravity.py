@@ -36,7 +36,7 @@ def test_antigravity_setup_workspace(tmp_path: Path) -> None:
     assert env["HOME"] == str(session_home)
 
 
-def test_antigravity_agent_build_command_default_model(tmp_path: Path) -> None:
+def test_antigravity_agent_build_command_without_a_model(tmp_path: Path) -> None:
     agent = AntigravityAgent(binary="agy")
     prompt_file = tmp_path / ".prompts/prompt.md"
     cmd = agent.build_command(tmp_path, prompt_file)
@@ -54,8 +54,6 @@ def test_antigravity_agent_build_command_default_model(tmp_path: Path) -> None:
         str(tmp_path.resolve()),
         "--add-dir",
         "/tmp",
-        "--model",
-        "gemini-3.7-flash-low",
     ]
 
 

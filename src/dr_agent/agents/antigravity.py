@@ -42,7 +42,7 @@ class AntigravityAgent(BaseAgentBinary):
         cache_home: Path | None = None,
     ) -> None:
         self.binary = binary
-        self.model = model or "gemini-3.7-flash-low"
+        self.model = model
         self.extra_args = extra_args or []
         self.cache_home = cache_home or _DEFAULT_CACHE_HOME
 
