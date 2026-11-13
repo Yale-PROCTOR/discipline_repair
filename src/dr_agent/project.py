@@ -178,10 +178,11 @@ def diff(project: Path) -> str:
     """The working-tree changes since the last checkpoint.
 
     `--intent-to-add` first, so a file the agent created shows up as an addition
-    rather than as nothing at all.
+    rather than as nothing at all.  `--binary`, so the patch applies back to the
+    same tree even when a binary file changed.
     """
     run_command(["git", "add", "--all", "--intent-to-add"], cwd=project)
-    return run_command(["git", "diff", "HEAD"], cwd=project).stdout
+    return run_command(["git", "diff", "--binary", "HEAD"], cwd=project).stdout
 
 
 def changed_files(project: Path) -> list[str]:
@@ -250,10 +251,10 @@ def committed_since(
     project: Path, revision: str, *, excluding: Iterable[str] = ()
 ) -> str:
     """The changes checkpointed after `revision`, as one patch, without the paths
-    `excluding`.  Changes not yet checkpointed are left out."""
+    `excluding`.  Changes not yet checkpointed are left out; binary ones are kept."""
     pathspec = [".", *(f":(exclude){path}" for path in excluding)]
     return run_command(
-        ["git", "diff", revision, "HEAD", "--", *pathspec], cwd=project
+        ["git", "diff", "--binary", revision, "HEAD", "--", *pathspec], cwd=project
     ).stdout
 
 

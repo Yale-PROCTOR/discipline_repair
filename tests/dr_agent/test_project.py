@@ -10,8 +10,10 @@ from dr_agent.project import (
     changed_files,
     checkpoint,
     clean_workdir,
+    committed_since,
     deliver,
     diff,
+    head,
     init_checkpoint,
     prepare_workspace,
     protected_among,
@@ -327,6 +329,30 @@ class TestDiff:
         workspace = prepare_workspace(source, tmp_path / "out")
         init_checkpoint(workspace)
         assert diff(workspace) == ""
+
+    def test_a_binary_change_applies_back(self, source: Path, tmp_path: Path) -> None:
+        """Without `--binary`, git writes only "Binary files differ"."""
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+        blob = bytes(range(256))
+        (workspace / "data.bin").write_bytes(blob)
+        patch = tmp_path / "attempt.diff"
+        patch.write_text(diff(workspace))
+
+        revert(workspace)
+        assert run_command(["git", "apply", str(patch)], cwd=workspace).ok
+        assert (workspace / "data.bin").read_bytes() == blob
+
+    def test_committed_changes_keep_binary_files(
+        self, source: Path, tmp_path: Path
+    ) -> None:
+        workspace = prepare_workspace(source, tmp_path / "out")
+        init_checkpoint(workspace)
+        start = head(workspace)
+        assert start is not None
+        (workspace / "data.bin").write_bytes(bytes(range(256)))
+        checkpoint(workspace, "repair")
+        assert "GIT binary patch" in committed_since(workspace, start)
 
 
 class TestProtectedFiles:
