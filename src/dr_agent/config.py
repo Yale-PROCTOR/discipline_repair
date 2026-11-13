@@ -139,6 +139,15 @@ class RunConfig(BaseModel):
     artifacts_dir: Path | None = None
     """Where the run's evidence goes."""
 
+    resume: bool = False
+    """Continue the stopped run whose evidence is in `artifacts_dir`.
+
+    Its accepted repairs are replayed onto the input, one checkpoint each, and what
+    it knew of its targets (attempts, abandoned ones, the last rejected change) is
+    carried over; the iteration it was cut short in is attempted again.  The
+    evidence of both parts stays in one place.
+    """
+
     @model_validator(mode="after")
     def _functions_need_debuginfo(self) -> RunConfig:
         for field in ("ptr_offset_group_by", "axm_group_by"):

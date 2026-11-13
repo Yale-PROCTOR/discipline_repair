@@ -24,6 +24,7 @@ from dr_agent.models import (
     InstrumentationReport,
     IterationRecord,
     RepairTarget,
+    ResumedRun,
     RunResult,
     TestOutcome,
     TestResult,
@@ -308,6 +309,37 @@ def test_success_surfaces_tests_warnings(tmp_path: Path) -> None:
     assert output.metadata.get("tests_warnings") == [
         "test_vector_quality_gate: 1 warning"
     ]
+
+
+def test_success_says_when_the_run_was_resumed(tmp_path: Path) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in", output=tmp_path / "out", agent="fake"
+    )
+    fresh = RunResult(baseline=InstrumentationReport(), final=InstrumentationReport())
+    output = _success(config, fresh, stage_id="discipline_repair")
+    assert output.config_used["resume"] is False
+    assert "resumed" not in output.metadata
+    assert output.metrics["resumed_iterations"] == 0
+
+    resumed = fresh.model_copy(
+        update={
+            "resumed": ResumedRun(
+                iterations=7, repairs=6, interrupted=("08-interrupted",)
+            )
+        }
+    )
+    output = _success(
+        config.model_copy(update={"resume": True}),
+        resumed,
+        stage_id="discipline_repair",
+    )
+    assert output.config_used["resume"] is True
+    assert output.metadata["resumed"] == {
+        "iterations": 7,
+        "repairs": 6,
+        "interrupted": ["08-interrupted"],
+    }
+    assert output.metrics["resumed_iterations"] == 7
 
 
 def test_the_vectors_do_not_switch_the_test_runner_on(tmp_path: Path) -> None:

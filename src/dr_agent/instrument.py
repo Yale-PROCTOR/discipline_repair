@@ -89,6 +89,17 @@ def keep_log(log: Path, into: Path) -> Path:
     return kept
 
 
+def calls_kept(artifacts: Path | None) -> int:
+    """How many calls an analyzer already kept in `artifacts`, one numbered
+    directory each: a resumed run numbers its own after them."""
+    if artifacts is None or not artifacts.is_dir():
+        return 0
+    return max(
+        (int(path.name) for path in artifacts.iterdir() if path.name.isdigit()),
+        default=0,
+    )
+
+
 def open_log(path: Path) -> TextIO:
     """Open an analyzer log to read line by line, kept (`.xz`) or as written."""
     if path.suffix == KEPT_LOG_SUFFIX:

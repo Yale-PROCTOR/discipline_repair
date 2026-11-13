@@ -135,6 +135,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "continue the stopped run in --run-dir: replay its accepted repairs "
+            "onto the input and carry over its targets' attempts"
+        ),
+    )
+    parser.add_argument(
         "--keep-instrument-workspaces",
         action="store_true",
         help="retain each staged copy the analyzer builds, cargo output included",
@@ -247,6 +255,7 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         testinfra_root=args.testinfra_root,
         debuginfo=args.debuginfo,
         keep_instrument_workspaces=args.keep_instrument_workspaces,
+        resume=args.resume,
         agent_timeout_s=args.agent_timeout_s,
         build_timeout_s=args.build_timeout_s,
         test_timeout_s=args.test_timeout_s,

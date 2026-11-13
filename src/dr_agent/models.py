@@ -296,6 +296,19 @@ class IterationRecord(BaseModel):
     note: str = ""
 
 
+class ResumedRun(BaseModel):
+    """What a resumed run took over from the run that was stopped."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    iterations: int
+    """The stopped run's iterations with a verdict; numbering continued after them."""
+    repairs: int
+    """The accepted ones among them, replayed onto the input."""
+    interrupted: tuple[str, ...] = ()
+    """Where the evidence of iterations a stop cut short was set aside."""
+
+
 class RunResult(BaseModel):
     """The outcome of a whole discipline-repair run."""
 
@@ -306,6 +319,9 @@ class RunResult(BaseModel):
     iterations: tuple[IterationRecord, ...] = ()
     unrepaired: tuple[str, ...] = ()
     """Labels of targets we gave up on within the iteration budget."""
+    resumed: ResumedRun | None = None
+    """The stopped run this one continued, if any; its iterations are not in
+    `iterations`."""
 
     @property
     def repaired_all(self) -> bool:

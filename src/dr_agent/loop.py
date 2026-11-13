@@ -31,6 +31,14 @@ from dr_agent.prompts import (
     render_repair_prompt,
     render_sites,
 )
+from dr_agent.resume import (
+    TARGET_FILE,
+    Ledger,
+    Resumed,
+    ResumeError,
+    ToolState,
+    resume,
+)
 from dr_agent.targets import build_targets, select_target
 from dr_agent.testrunner import TestRunner
 from dr_agent.tools.base import DisciplineTool, Occurrence
@@ -42,9 +50,6 @@ REPAIR_CHECKPOINT = "repair "
 
 ACCEPTED_FILE = "accepted.diff"
 """Where a run that did not finish keeps the repairs it accepted, in the artifacts."""
-
-TARGET_FILE = "target.json"
-"""Which target an iteration attempted, in its directory of the artifacts."""
 
 _BUILD_FAILED_TESTS = TestResult(
     outcome=TestOutcome.UNVERIFIED,
@@ -84,6 +89,16 @@ def run_repair(
                     "proceeding without checkpoints; rejected attempts will persist"
                 )
 
+            resumed = Resumed()
+            if config.resume:
+                resumed = _resume(
+                    config,
+                    workspace,
+                    tools=tools,
+                    artifacts=artifacts,
+                    checkpoints_enabled=checkpoints_enabled,
+                )
+
             all_iterations: list[IterationRecord] = []
             all_unrepaired: list[str] = []
             baseline_occurrences: list[Occurrence] = []
@@ -99,7 +114,8 @@ def run_repair(
                     tests=tests,
                     artifacts=artifacts,
                     checkpoints_enabled=checkpoints_enabled,
-                    iteration_offset=len(all_iterations),
+                    iteration_offset=resumed.iterations + len(all_iterations),
+                    state=resumed.state(tool.name, config.max_attempts_per_target),
                 )
                 all_iterations.extend(tool_result.iterations)
                 all_unrepaired.extend(tool_result.unrepaired)
@@ -123,6 +139,7 @@ def run_repair(
                 final=combined_final,
                 iterations=tuple(all_iterations),
                 unrepaired=tuple(sorted(all_unrepaired)),
+                resumed=resumed.summary() if config.resume else None,
             )
         finally:
             if not delivered and start is not None and artifacts is not None:
@@ -136,6 +153,34 @@ def run_repair(
                 agent.teardown_workspace(workspace)
             if workspace.exists():
                 shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _resume(
+    config: RunConfig,
+    workspace: Path,
+    *,
+    tools: Sequence[DisciplineTool],
+    artifacts: RunArtifacts | None,
+    checkpoints_enabled: bool,
+) -> Resumed:
+    """Rebuild the stopped run whose evidence `artifacts` holds, in `workspace`."""
+    if artifacts is None or not checkpoints_enabled:
+        raise ResumeError("resuming needs the run's evidence and checkpoints")
+    # Whatever this run ends with, the stopped run's patch no longer describes it.
+    artifacts.path(ACCEPTED_FILE).unlink(missing_ok=True)
+    resumed = resume(
+        workspace,
+        artifacts,
+        tools=tools,
+        max_attempts=config.max_attempts_per_target,
+        repair_message=REPAIR_CHECKPOINT,
+    )
+    logger.info(
+        "resuming after %d iteration(s): %d accepted repair(s) replayed",
+        resumed.iterations,
+        resumed.repairs,
+    )
+    return resumed
 
 
 def _keep_accepted(
@@ -200,6 +245,7 @@ def _iterate(
     artifacts: RunArtifacts | None,
     checkpoints_enabled: bool,
     iteration_offset: int = 0,
+    state: ToolState | None = None,
 ) -> RunResult:
     # Committed, so an agent's edit to the harness shows in the diff, and the
     # revert of a rejected attempt restores it.
@@ -221,21 +267,26 @@ def _iterate(
     )
 
     scope = tool.scope
-    baseline = tool.report(workspace)
+    if state is None:
+        state = ToolState(Ledger(config.max_attempts_per_target))
+    ledger = state.ledger
+    current = tool.report(workspace)
+    baseline = state.baseline or current
     logger.info(
         "[%s] baseline: %d occurrence(s); targets by %s",
         tool.name,
         len(baseline.occurrences),
         scope,
     )
+    if baseline is not current:
+        logger.info(
+            "[%s] resumed with %d occurrence(s), %d target(s) abandoned",
+            tool.name,
+            len(current.occurrences),
+            len(ledger.abandoned),
+        )
 
-    current = baseline
     iterations: list[IterationRecord] = []
-    failures: dict[str, int] = {}
-    # The last rejected attempt per target, handed to its retry.
-    rejected: dict[str, PreviousAttempt] = {}
-    # Abandoned targets by label, with their title when abandoned.
-    abandoned: dict[str, str] = {}
 
     for attempt_count in itertools.count(1):
         if current.is_clean:
@@ -244,7 +295,7 @@ def _iterate(
 
         own = tool.targets(current, scope=scope)
         target = select_target(
-            build_targets(current, scope=scope, own=own), exclude=abandoned
+            build_targets(current, scope=scope, own=own), exclude=ledger.abandoned
         )
         if target is None:
             logger.info(
@@ -254,7 +305,7 @@ def _iterate(
             break
 
         index = iteration_offset + attempt_count
-        attempt = failures.get(target.label, 0) + 1
+        attempt = ledger.attempt(target.label)
         logger.info(
             "[%s] iteration %d: %s (attempt %d)",
             tool.name,
@@ -271,7 +322,7 @@ def _iterate(
             instructions=tool.instructions,
             verification_cmd=tool.verification_command(target),
             guidance=tool.target_guidance(target),
-            previous=rejected.get(target.label),
+            previous=ledger.rejected.get(target.label),
         )
         # Written before the agent runs, so an attempt cut short by a kill still
         # has its prompt and the transcript streamed so far.
@@ -292,8 +343,8 @@ def _iterate(
         # The files the prompt points to: the sites, too many to inline, and on a
         # retry the rejected attempt.  Kept beside the prompt in the artifacts.
         files = {SITES_FILE: render_sites(current, target)}
-        if target.label in rejected:
-            files.update(rejected[target.label].files())
+        if target.label in ledger.rejected:
+            files.update(ledger.rejected[target.label].files())
         for name, content in files.items():
             (workspace / name).parent.mkdir(parents=True, exist_ok=True)
             (workspace / name).write_text(content, encoding="utf-8")
@@ -373,8 +424,7 @@ def _iterate(
             for note in verdict.warnings:
                 logger.warning("[%s] %s", tool.name, note)
             current = after
-            failures.pop(target.label, None)
-            rejected.pop(target.label, None)
+            ledger.accept(target.label)
             if checkpoints_enabled:
                 project_ops.checkpoint(workspace, f"{REPAIR_CHECKPOINT}{target.title}")
             continue
@@ -382,8 +432,7 @@ def _iterate(
         logger.info("[%s] rejected: %s", tool.name, "; ".join(verdict.reasons))
         for note in verdict.warnings:
             logger.warning("[%s] %s", tool.name, note)
-        failures[target.label] = attempt
-        rejected[target.label] = PreviousAttempt(
+        previous = PreviousAttempt(
             verdict=verdict,
             patch=patch,
             remaining=after,
@@ -392,14 +441,13 @@ def _iterate(
         )
         if checkpoints_enabled:
             project_ops.revert(workspace)
-        if attempt >= config.max_attempts_per_target:
+        if ledger.reject(target.label, target.title, attempt, previous):
             logger.warning(
                 "[%s] abandoning %s after %d attempt(s)",
                 tool.name,
                 target.title,
                 attempt,
             )
-            abandoned[target.label] = target.title
 
     tool.teardown_workspace(workspace)
     agent.teardown_workspace(workspace)
@@ -410,7 +458,7 @@ def _iterate(
         baseline=baseline,
         final=current,
         iterations=tuple(iterations),
-        unrepaired=tuple(sorted(abandoned.values())),
+        unrepaired=tuple(sorted(ledger.abandoned.values())),
     )
 
 

@@ -258,6 +258,16 @@ def committed_since(
     ).stdout
 
 
+def apply(project: Path, patch: Path) -> bool:
+    """Apply `patch`, as `diff` or `committed_since` wrote it, to the working tree."""
+    applied = run_command(
+        ["git", "apply", "--whitespace=nowarn", str(patch)], cwd=project
+    )
+    if not applied.ok:
+        logger.error("%s does not apply in %s: %s", patch, project, applied.output)
+    return applied.ok
+
+
 def revert(project: Path) -> bool:
     """Discard every change made since the last checkpoint."""
     reset = run_command(["git", "reset", "--hard", "HEAD"], cwd=project)

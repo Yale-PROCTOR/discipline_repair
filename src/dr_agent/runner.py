@@ -21,7 +21,7 @@ from dr_agent.artifacts import (
 )
 from dr_agent.config import RunConfig
 from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput, UsageSummary
-from dr_agent.instrument import ReplayInstrumentation
+from dr_agent.instrument import ReplayInstrumentation, calls_kept
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
 from dr_agent.testrunner import NullTestRunner, TestinfraRunner, TestRunner
@@ -150,6 +150,7 @@ def active_tools_for(
                     vector_timeout_s=config.ptr_offset_vector_timeout_s,
                     artifacts=art_dir,
                     debuginfo=config.debuginfo,
+                    calls=calls_kept(art_dir) if config.resume else 0,
                 )
             tools.append(
                 PtrOffsetTool(
@@ -173,6 +174,7 @@ def active_tools_for(
                     vector_timeout_s=config.axm_vector_timeout_s,
                     artifacts=art_dir,
                     debuginfo=config.debuginfo,
+                    calls=calls_kept(art_dir) if config.resume else 0,
                 )
             tools.append(
                 AxmViolationTool(
@@ -245,6 +247,8 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
                     tests_warnings.append(w)
     if tests_warnings:
         metadata["tests_warnings"] = tests_warnings
+    if result.resumed is not None:
+        metadata["resumed"] = result.resumed.model_dump(mode="json")
 
     return StageOutput(
         status="success",
@@ -258,6 +262,7 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
             "agent": config.agent,
             "model": config.model,
             "max_attempts_per_target": config.max_attempts_per_target,
+            "resume": config.resume,
         },
         models=_models(config),
         usage=usage,
@@ -265,6 +270,7 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
             "baseline_occurrences": len(result.baseline.occurrences),
             "remaining_occurrences": len(result.final.occurrences),
             "iterations": len(result.iterations),
+            "resumed_iterations": result.resumed.iterations if result.resumed else 0,
             "repaired_all": result.repaired_all,
             "unrepaired_targets": len(result.unrepaired),
             **cum,

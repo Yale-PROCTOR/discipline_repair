@@ -267,6 +267,12 @@ def test_build_cli_config(tmp_path: Path) -> None:
     assert config.agent == "fake"
     assert config.model == "test-model"
     assert config.max_attempts_per_target == 3
+    assert config.resume is False
+    assert build_cli_config(
+        build_parser().parse_args(
+            ["--rust-project", "in", "--run-dir", "run", "--resume"]
+        )
+    ).resume
 
 
 class TestSilence:

@@ -459,6 +459,7 @@ class AxmViolationTool(DisciplineTool):
     name = "axm-violation"
     instructions = _AXM_VIOLATION_INSTRUCTIONS
     workspace_files = (_CHECK_SCRIPT,)
+    occurrence = AxmViolationOccurrence
 
     def __init__(
         self,

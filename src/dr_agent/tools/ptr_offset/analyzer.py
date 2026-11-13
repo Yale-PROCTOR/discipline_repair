@@ -197,6 +197,7 @@ class PtrOffsetAnalyzer(Instrumentation):
         vector_timeout_s: float = 120.0,
         artifacts: Path | None = None,
         debuginfo: bool = True,
+        calls: int = 0,
     ) -> None:
         self._root = root if root is not None else default_root()
         self._testinfra_root = (testinfra_root or default_testinfra_root()).resolve()
@@ -207,7 +208,8 @@ class PtrOffsetAnalyzer(Instrumentation):
         self._artifacts = artifacts
         self._debuginfo = debuginfo
         self._built: str | None = None
-        self._calls = 0
+        # Calls already kept in `artifacts`, by the run this one resumes.
+        self._calls = calls
 
     @override
     def report(

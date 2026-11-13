@@ -197,6 +197,9 @@ class DisciplineTool(abc.ABC):
     """Paths, relative to the workspace, that `scaffold_workspace` installs for the
     agent.  The agent may not change them; `teardown_workspace` removes them."""
 
+    occurrence: type[Occurrence] = Occurrence
+    """The class of the tool's sites, to read its recorded reports back as."""
+
     @abc.abstractmethod
     def report(self, project: Path) -> InstrumentationReport:
         """Run analysis over `project` and return what was observed."""

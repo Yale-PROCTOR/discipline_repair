@@ -28,6 +28,7 @@ from dr_agent.models import (
     BuildResult,
     InstrumentationReport,
     IterationTarget,
+    ResumedRun,
     TargetScope,
     TestOutcome,
     TestResult,
@@ -1203,3 +1204,110 @@ class TestCauseTargets:
         verdict = result.iterations[0].verdict
         assert verdict is not None
         assert verdict.accepted
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestResume:
+    """A stopped run continues from its evidence: its workspace is long gone."""
+
+    @staticmethod
+    def stopped(config: RunConfig, artifacts: RunArtifacts) -> None:
+        """Accepted, then rejected, then stopped while the agent was at work."""
+        effects = iter(
+            [
+                edits("// first repair\n"),
+                edits("// no progress\n"),
+                lambda workspace: (_ for _ in ()).throw(RuntimeError("stopped")),
+            ]
+        )
+        with pytest.raises(RuntimeError, match="stopped"):
+            run_repair(
+                config,
+                tools=make_tools(report(81, 141), report(141), report(141)),
+                agent=FakeAgentBinary(lambda workspace: next(effects)(workspace)),
+                tests=ScriptedTestRunner(PASSING),
+                artifacts=artifacts,
+            )
+
+    def test_the_run_continues_where_it_stopped(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        self.stopped(config, artifacts)
+        seen: list[str] = []
+
+        def finishes(workspace: Path) -> None:
+            seen.append((workspace / "src" / "lib.rs").read_text())
+            seen.append(git(workspace, "log", "--format=%s"))
+            edits("// second repair\n")(workspace)
+
+        agent = FakeAgentBinary(finishes)
+        result = run_repair(
+            config.model_copy(update={"resume": True}),
+            tools=make_tools(report(141), report()),
+            agent=agent,
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+
+        source, history = seen
+        assert source == "// first repair\n"
+        assert "repair src/lib.rs::<file>" in history.splitlines()
+        # The retry of the rejected attempt, numbered after the stopped run's.
+        assert [record.index for record in result.iterations] == [3]
+        assert "Previous attempt (#1) was rejected" in agent.prompts[0]
+        recorded = IterationTarget.model_validate_json(
+            (artifacts.root / "iterations" / "03" / "target.json").read_text()
+        )
+        assert recorded.attempt == 2
+        # The cut-short iteration is kept, apart.
+        assert (artifacts.root / "iterations" / "03-interrupted" / "prompt.md").exists()
+        assert len(result.baseline.occurrences) == 2
+        assert result.resumed == ResumedRun(
+            iterations=2, repairs=1, interrupted=("03-interrupted",)
+        )
+        assert result.final.is_clean
+        assert (config.output / "src" / "lib.rs").read_text() == "// second repair\n"
+        assert not (artifacts.root / "accepted.diff").exists()
+
+    def test_a_target_abandoned_before_the_stop_stays_abandoned(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        def sites(*files: str) -> InstrumentationReport:
+            return InstrumentationReport(
+                occurrences=tuple(
+                    Occurrence.model_validate(
+                        {"file": file, "span": 4, "value": -1, "function": "f"}
+                    )
+                    for file in files
+                )
+            )
+
+        once = config.model_copy(update={"max_attempts_per_target": 1})
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        effects = iter(
+            [
+                edits("// no progress\n"),
+                lambda workspace: (_ for _ in ()).throw(RuntimeError("stopped")),
+            ]
+        )
+        with pytest.raises(RuntimeError, match="stopped"):
+            run_repair(
+                once,
+                tools=make_tools(sites("src/a.rs", "src/lib.rs")),
+                agent=FakeAgentBinary(lambda workspace: next(effects)(workspace)),
+                tests=ScriptedTestRunner(PASSING),
+                artifacts=artifacts,
+            )
+
+        result = run_repair(
+            once.model_copy(update={"resume": True}),
+            tools=make_tools(sites("src/a.rs", "src/lib.rs"), sites("src/a.rs")),
+            agent=FakeAgentBinary(edits("// fixed\n")),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        assert [record.target.label for record in result.iterations] == [
+            "src/lib.rs::<file>"
+        ]
+        assert result.unrepaired == ("src/a.rs::<file>",)

@@ -88,6 +88,7 @@ class PtrOffsetTool(DisciplineTool):
     name = "ptr-offset"
     instructions = _PTR_OFFSET_INSTRUCTIONS
     workspace_files = (_CHECK_SCRIPT,)
+    occurrence = PtrOffsetOccurrence
 
     def __init__(
         self,
