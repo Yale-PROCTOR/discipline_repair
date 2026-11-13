@@ -4,7 +4,7 @@ import itertools
 import logging
 import shutil
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -36,6 +36,12 @@ from dr_agent.tools.base import DisciplineTool, Occurrence
 
 logger = logging.getLogger(__name__)
 
+REPAIR_CHECKPOINT = "repair "
+"""How the checkpoint of an accepted repair begins; its target's label follows."""
+
+ACCEPTED_FILE = "accepted.diff"
+"""Where a run that did not finish keeps the repairs it accepted, in the artifacts."""
+
 _BUILD_FAILED_TESTS = TestResult(
     outcome=TestOutcome.UNVERIFIED,
     detail="skipped: the crate did not build",
@@ -62,10 +68,14 @@ def run_repair(
         workspace = staging / "rust"
         if workspace.exists():
             shutil.rmtree(workspace, ignore_errors=True)
+        start: str | None = None
+        delivered = False
         try:
             workspace = project_ops.prepare_workspace(config.rust_project, workspace)
             checkpoints_enabled = project_ops.init_checkpoint(workspace)
-            if not checkpoints_enabled:
+            if checkpoints_enabled:
+                start = project_ops.head(workspace)
+            else:
                 logger.warning(
                     "proceeding without checkpoints; rejected attempts will persist"
                 )
@@ -102,6 +112,7 @@ def run_repair(
 
             agent.teardown_workspace(workspace)
             project_ops.deliver(workspace, config.output)
+            delivered = True
 
             return RunResult(
                 baseline=combined_baseline,
@@ -110,10 +121,47 @@ def run_repair(
                 unrepaired=tuple(sorted(all_unrepaired)),
             )
         finally:
+            if not delivered and start is not None and artifacts is not None:
+                harness = {
+                    *agent.workspace_files,
+                    *(path for tool in tools for path in tool.workspace_files),
+                }
+                with suppress(Exception):
+                    _keep_accepted(workspace, start, artifacts, harness=harness)
             with suppress(Exception):
                 agent.teardown_workspace(workspace)
             if workspace.exists():
                 shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _keep_accepted(
+    workspace: Path,
+    start: str,
+    artifacts: RunArtifacts,
+    *,
+    harness: Iterable[str],
+) -> None:
+    """Keep what a run that did not finish had accepted, as one patch.
+
+    Such a run delivers nothing, as the stage contract asks of a failure; the
+    repairs it accepted are evidence still.  The patch holds the checkpoints made
+    since `start`, without the files the harness installed: each passed the gate,
+    and the attempt in progress, never checkpointed, is not in it.
+    """
+    repairs = sum(
+        message.startswith(REPAIR_CHECKPOINT)
+        for message in project_ops.checkpoints_since(workspace, start)
+    )
+    if not repairs:
+        return
+    patch = project_ops.committed_since(workspace, start, excluding=sorted(harness))
+    artifacts.write(ACCEPTED_FILE, patch)
+    logger.warning(
+        "the run did not finish: its %d accepted repair(s) are kept in %s, "
+        "not delivered",
+        repairs,
+        ACCEPTED_FILE,
+    )
 
 
 @contextmanager
@@ -314,7 +362,7 @@ def _iterate(
             failures.pop(target.label, None)
             rejected.pop(target.label, None)
             if checkpoints_enabled:
-                project_ops.checkpoint(workspace, f"repair {target.label}")
+                project_ops.checkpoint(workspace, f"{REPAIR_CHECKPOINT}{target.label}")
             continue
 
         logger.info("[%s] rejected: %s", tool.name, "; ".join(verdict.reasons))

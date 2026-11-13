@@ -230,6 +230,33 @@ def checkpoint(project: Path, message: str = CHECKPOINT_MESSAGE) -> bool:
     return committed.ok
 
 
+def head(project: Path) -> str | None:
+    """The last checkpoint's commit, or None if there is none."""
+    result = run_command(["git", "rev-parse", "HEAD"], cwd=project)
+    if not result.ok:
+        return None
+    return result.stdout.strip() or None
+
+
+def checkpoints_since(project: Path, revision: str) -> list[str]:
+    """The messages of the checkpoints made after `revision`, oldest first."""
+    log = run_command(
+        ["git", "log", "--reverse", "--format=%s", f"{revision}..HEAD"], cwd=project
+    )
+    return log.stdout.splitlines() if log.ok else []
+
+
+def committed_since(
+    project: Path, revision: str, *, excluding: Iterable[str] = ()
+) -> str:
+    """The changes checkpointed after `revision`, as one patch, without the paths
+    `excluding`.  Changes not yet checkpointed are left out."""
+    pathspec = [".", *(f":(exclude){path}" for path in excluding)]
+    return run_command(
+        ["git", "diff", revision, "HEAD", "--", *pathspec], cwd=project
+    ).stdout
+
+
 def revert(project: Path) -> bool:
     """Discard every change made since the last checkpoint."""
     reset = run_command(["git", "reset", "--hard", "HEAD"], cwd=project)

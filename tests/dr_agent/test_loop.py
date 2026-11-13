@@ -715,6 +715,63 @@ class TestWorkspaceIntegrity:
             )
         assert not config.output.exists()
 
+    def test_a_failed_run_keeps_what_it_accepted_as_evidence(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        """Stopped after an accepted repair, mid-way through the next attempt: the
+        accepted repair is kept as one patch, without the harness's files or the
+        attempt in progress, and still nothing is delivered."""
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        builds: list[Path] = []
+
+        def stops_on_the_second(project: Path, **_: object) -> BuildResult:
+            builds.append(project)
+            if len(builds) > 1:
+                raise RuntimeError("stopped")
+            return BuildResult(ok=True, exit_code=0)
+
+        written = iter(["// first repair\n", "// in progress\n"])
+        with (
+            pytest.raises(RuntimeError, match="stopped"),
+            pytest.MonkeyPatch.context() as patch,
+        ):
+            patch.setattr(cargo, "build", stops_on_the_second)
+            run_repair(
+                config,
+                tools=make_tools(report(81, 141), report(141)),
+                agent=ConfigWritingAgent(lambda w: edits(next(written))(w)),
+                tests=ScriptedTestRunner(PASSING),
+                artifacts=artifacts,
+            )
+        assert not config.output.exists()
+        kept = (artifacts.root / "accepted.diff").read_text()
+        assert "+// first repair" in kept
+        assert "in progress" not in kept
+        assert CHECK_SCRIPT not in kept
+        assert "opencode.json" not in kept
+
+    def test_a_failed_run_with_nothing_accepted_keeps_no_patch(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+
+        def explode(project: Path, **_: object) -> BuildResult:
+            raise RuntimeError("stopped")
+
+        with (
+            pytest.raises(RuntimeError, match="stopped"),
+            pytest.MonkeyPatch.context() as patch,
+        ):
+            patch.setattr(cargo, "build", explode)
+            run_repair(
+                config,
+                tools=make_tools(report(81)),
+                agent=FakeAgentBinary(edits("// half done\n")),
+                tests=ScriptedTestRunner(PASSING),
+                artifacts=artifacts,
+            )
+        assert not (artifacts.root / "accepted.diff").exists()
+
     def test_an_unusable_input_reports_itself(
         self, config: RunConfig, tmp_path: Path
     ) -> None:
