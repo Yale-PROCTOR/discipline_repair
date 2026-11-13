@@ -270,6 +270,22 @@ class GateVerdict(BaseModel):
         return self.decision is GateDecision.ACCEPT
 
 
+class IterationTarget(BaseModel):
+    """Which target an iteration attempted, recorded beside its evidence.
+
+    `label` is what the run's bookkeeping keys attempts and abandoned targets by;
+    the evidence otherwise names the target only by its `title`, which changes as
+    its lines move.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tool: str
+    label: str
+    title: str
+    attempt: int
+
+
 class IterationRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

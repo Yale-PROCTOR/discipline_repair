@@ -27,6 +27,7 @@ from dr_agent.models import (
     AgentRun,
     BuildResult,
     InstrumentationReport,
+    IterationTarget,
     TargetScope,
     TestOutcome,
     TestResult,
@@ -854,6 +855,35 @@ class TestEvidence:
         assert '"decision":"reject"' in (
             (written / "verdict.json").read_text().replace(" ", "")
         )
+
+    def test_each_attempt_records_its_target(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        """What the run's bookkeeping keyed it by, so the run can be followed."""
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        result = run_repair(
+            config,
+            tools=make_tools(report(81)),
+            agent=FakeAgentBinary(edits("// no progress\n")),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        target = result.iterations[0].target
+        recorded = [
+            IterationTarget.model_validate_json(
+                (artifacts.root / "iterations" / index / "target.json").read_text()
+            )
+            for index in ("01", "02")
+        ]
+        assert recorded == [
+            IterationTarget(
+                tool="ptr-offset",
+                label=target.label,
+                title=target.title,
+                attempt=attempt,
+            )
+            for attempt in (1, 2)
+        ]
 
     def test_the_prompt_and_transcript_exist_while_the_agent_runs(
         self, config: RunConfig, tmp_path: Path

@@ -19,6 +19,7 @@ from dr_agent.models import (
     GateVerdict,
     InstrumentationReport,
     IterationRecord,
+    IterationTarget,
     RunResult,
     TestOutcome,
     TestResult,
@@ -37,10 +38,13 @@ from dr_agent.tools.base import DisciplineTool, Occurrence
 logger = logging.getLogger(__name__)
 
 REPAIR_CHECKPOINT = "repair "
-"""How the checkpoint of an accepted repair begins; its target's label follows."""
+"""How the checkpoint of an accepted repair begins; its target's title follows."""
 
 ACCEPTED_FILE = "accepted.diff"
 """Where a run that did not finish keeps the repairs it accepted, in the artifacts."""
+
+TARGET_FILE = "target.json"
+"""Which target an iteration attempted, in its directory of the artifacts."""
 
 _BUILD_FAILED_TESTS = TestResult(
     outcome=TestOutcome.UNVERIFIED,
@@ -274,6 +278,15 @@ def _iterate(
         where = f"iterations/{index:02d}"
         transcript: Path | None = None
         if artifacts is not None:
+            artifacts.write_model(
+                f"{where}/{TARGET_FILE}",
+                IterationTarget(
+                    tool=tool.name,
+                    label=target.label,
+                    title=target.title,
+                    attempt=attempt,
+                ),
+            )
             artifacts.write(f"{where}/prompt.md", prompt)
             transcript = artifacts.path(f"{where}/agent.jsonl")
         # The files the prompt points to: the sites, too many to inline, and on a
