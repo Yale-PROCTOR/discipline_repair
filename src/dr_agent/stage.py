@@ -53,11 +53,17 @@ def _run(input_path: Path) -> StageOutput:
 
     workdir = stage_input.framework.workdir
     artifacts_dir = stage_input.outputs.artifacts_dir
+    rust_project = stage_input.inputs.rust_project
+    no_fail = (
+        stage_input.framework.no_fail
+        and rust_project is not None
+        and rust_project.is_dir()
+    )
     try:
         config = build_stage_config(stage_input)
-        return runner.execute(config, stage_id=stage_input.stage_id)
+        return runner.execute(config, stage_id=stage_input.stage_id, no_fail=no_fail)
     except Exception as error:
-        return runner.failure(stage_input.stage_id, str(error))
+        return runner.failure(stage_input.stage_id, str(error), no_fail=no_fail)
     finally:
         if workdir is not None:
             project_ops.clean_workdir(workdir, preserve=artifacts_dir)

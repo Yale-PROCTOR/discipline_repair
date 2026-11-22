@@ -43,7 +43,7 @@ OUTPUT_NAME = "stage_output.json"
 """The outcome, left in the artifacts directory however the run was asked for."""
 
 
-def execute(config: RunConfig, *, stage_id: str) -> StageOutput:
+def execute(config: RunConfig, *, stage_id: str, no_fail: bool = False) -> StageOutput:
     """Run `config` and describe what happened.
 
     Nothing reaches the console, so this description and the exit code derived
@@ -57,7 +57,9 @@ def execute(config: RunConfig, *, stage_id: str) -> StageOutput:
             output = _success(config, run(config, artifacts), stage_id=stage_id)
         except Exception as error:
             logger.exception("the run failed")
-            output = failure(stage_id, f"{type(error).__name__}: {error}")
+            output = failure(
+                stage_id, f"{type(error).__name__}: {error}", no_fail=no_fail
+            )
         except Terminated as error:
             logger.warning("the run was stopped: %s", error)
             output = failure(stage_id, f"{type(error).__name__}: {error}")
@@ -197,13 +199,14 @@ def evidence_dir(config: RunConfig) -> Path:
     return config.artifacts_dir or config.output.parent / "artifacts"
 
 
-def failure(stage_id: str, error: str) -> StageOutput:
+def failure(stage_id: str, error: str, *, no_fail: bool = False) -> StageOutput:
     """A run that could not finish.  The reason is all the caller gets."""
     return StageOutput(
-        status="failure",
+        status="skipped" if no_fail else "failure",
         stage_id=stage_id,
         stage_version=STAGE_VERSION,
-        error=error,
+        metadata={"no_fail": True, "skip_reason": error} if no_fail else {},
+        error=None if no_fail else error,
     )
 
 

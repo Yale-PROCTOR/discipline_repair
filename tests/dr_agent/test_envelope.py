@@ -93,6 +93,7 @@ class TestTheContractExamples:
             "/runs/.../02-abstraction_recovery/work"
         )
         assert envelope.framework.budget.max_usd == 5.0
+        assert envelope.framework.no_fail is False
 
     def test_the_output_example_parses(self) -> None:
         envelope = StageOutput.model_validate(CONTRACT_OUTPUT)
@@ -105,6 +106,18 @@ class TestTheContractExamples:
 
 
 class TestRoundTrip:
+    @pytest.mark.parametrize("no_fail", [False, True])
+    def test_no_fail_survives_a_round_trip(self, tmp_path: Path, no_fail: bool) -> None:
+        envelope = StageInput.model_validate(
+            {
+                **CONTRACT_INPUT,
+                "framework": {**CONTRACT_INPUT["framework"], "no_fail": no_fail},
+            }
+        )
+        path = tmp_path / "stage_input.json"
+        envelope.write(path)
+        assert StageInput.read(path).framework.no_fail is no_fail
+
     def test_an_input_survives_a_write_and_a_read(self, tmp_path: Path) -> None:
         envelope = StageInput.model_validate(CONTRACT_INPUT)
         path = tmp_path / "stage_input.json"
@@ -135,6 +148,16 @@ class TestRoundTrip:
 
 
 class TestCompatibility:
+    @pytest.mark.parametrize("value", ["true", 1, 0, None, [], {}])
+    def test_no_fail_requires_a_boolean(self, value: object) -> None:
+        with pytest.raises(ValueError, match="no_fail"):
+            StageInput.model_validate(
+                {
+                    **CONTRACT_INPUT,
+                    "framework": {**CONTRACT_INPUT["framework"], "no_fail": value},
+                }
+            )
+
     def test_a_newer_schema_is_refused(self) -> None:
         """The orchestrator refuses envelopes it does not understand; so do we."""
         with pytest.raises(ValueError, match="newer than this stage"):

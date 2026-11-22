@@ -105,6 +105,7 @@ class FrameworkSettings(BaseModel):
     workdir: Path | None = None
     budget: Budget = Field(default_factory=Budget)
     timeout_s: int | None = None
+    no_fail: bool = Field(default=False, strict=True)
 
 
 class StageInput(_Envelope):

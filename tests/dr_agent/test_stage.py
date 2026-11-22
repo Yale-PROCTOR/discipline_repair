@@ -14,14 +14,22 @@ from typing import Any
 
 import pytest
 
-from dr_agent import cargo
+from dr_agent import cargo, runner
 from dr_agent import project as project_ops
+from dr_agent.agents.fake import FakeAgentBinary
 from dr_agent.artifacts import LOG_NAME
 from dr_agent.config import RunConfig
 from dr_agent.envelope import StageInput, StageOutput
-from dr_agent.models import BuildResult
-from dr_agent.runner import STAGE_ID, STAGE_VERSION
+from dr_agent.instrument import (
+    InstrumentationError,
+    ReplayInstrumentation,
+    parse_report,
+)
+from dr_agent.models import BuildResult, InstrumentationReport
+from dr_agent.runner import OUTPUT_NAME, STAGE_ID, STAGE_VERSION, Terminated
 from dr_agent.stage import build_stage_config, main
+from dr_agent.tools.axm_violation.discipline import AxmViolationTool
+from dr_agent.tools.ptr_offset.discipline import PtrOffsetTool
 
 CLEAN: dict[str, Any] = {"occurrences": []}
 ONE_SITE: dict[str, Any] = {
@@ -62,7 +70,7 @@ class Envelope:
         self.input = tmp_path / "stage_input.json"
         self.output = tmp_path / "stage_output.json"
 
-    def write(self, **overrides: Any) -> Envelope:
+    def write(self, *, no_fail: bool = False, **overrides: Any) -> Envelope:
         payload: dict[str, Any] = {
             "schema_version": 1,
             "run_id": "test-run",
@@ -80,7 +88,7 @@ class Envelope:
                 "rule_set": None,
                 "artifacts_dir": str(self.artifacts),
             },
-            "framework": {"workdir": str(self.workdir)},
+            "framework": {"workdir": str(self.workdir), "no_fail": no_fail},
         }
         config_payload = {"agent": "fake", "test_runner": "null"}
         if "config" in overrides:
@@ -111,11 +119,15 @@ def envelope(tmp_path: Path, source: Path) -> Envelope:
 
 
 class TestASuccessfulRun:
+    @pytest.mark.parametrize("no_fail", [False, True])
     def test_a_clean_project_still_produces_the_output(
-        self, envelope: Envelope
+        self, envelope: Envelope, no_fail: bool
     ) -> None:
         """The orchestrator named a destination; we honour it even with no work."""
-        envelope.write(config={"agent": "fake", "replay": envelope.reports(CLEAN)})
+        envelope.write(
+            no_fail=no_fail,
+            config={"agent": "fake", "replay": envelope.reports(CLEAN)},
+        )
         assert envelope.run() == 0
 
         result = envelope.result()
@@ -231,16 +243,18 @@ class TestPlacement:
 
 @pytest.mark.usefixtures("passing_build")
 class TestPartialRepair:
+    @pytest.mark.parametrize("no_fail", [False, True])
     def test_occurrences_left_behind_are_reported_not_failed(
-        self, envelope: Envelope
+        self, envelope: Envelope, no_fail: bool
     ) -> None:
         """The project still builds, so a partial repair is worth passing on."""
         envelope.write(
+            no_fail=no_fail,
             config={
                 "agent": "fake",
                 "tools": ["ptr-offset"],
                 "replay": envelope.reports(ONE_SITE),
-            }
+            },
         )
         assert envelope.run() == 0
 
@@ -250,6 +264,7 @@ class TestPartialRepair:
         assert result.metrics["remaining_occurrences"] == 1
         assert result.metrics["repaired_all"] is False
         assert result.metrics["unrepaired_targets"] == 1
+        assert result.metrics["iterations"] == 2
 
     def test_a_full_repair_says_so(self, envelope: Envelope) -> None:
         envelope.write(
@@ -335,6 +350,132 @@ class TestFailure:
         captured = capsys.readouterr()
         assert captured.out == ""
         assert captured.err == ""
+
+
+class TestNoFail:
+    @pytest.mark.parametrize(
+        ("config", "reason"),
+        [
+            ({"max_attempts_per_target": 0}, "max_attempts_per_target"),
+            ({"unknown_option": True}, "unknown_option"),
+            ({"tools": ["unknown"]}, "unknown discipline repair tool"),
+        ],
+    )
+    def test_config_and_setup_failures_skip_with_a_reason(
+        self, envelope: Envelope, config: dict[str, Any], reason: str
+    ) -> None:
+        envelope.write(no_fail=True, stage_id="repair", config=config)
+        assert envelope.run() == 0
+        output = envelope.result()
+        assert output.status == "skipped"
+        assert output.stage_id == "repair"
+        assert output.error is None
+        assert output.metadata["no_fail"] is True
+        assert reason in output.metadata["skip_reason"]
+        assert output.outputs.rust_project is None
+        assert not envelope.rust_out.exists()
+
+    def test_artifact_setup_failures_also_skip(self, envelope: Envelope) -> None:
+        blocked = envelope.root / "blocked"
+        blocked.write_text("not a directory")
+        envelope.write(no_fail=True, config={"artifacts_dir": str(blocked)})
+        assert envelope.run() == 0
+        output = envelope.result()
+        assert output.status == "skipped"
+        assert str(blocked) in output.metadata["skip_reason"]
+        assert (envelope.source / "src" / "lib.rs").read_text() == "// original\n"
+
+    @pytest.mark.parametrize("no_fail", [False, True])
+    def test_an_unusable_workdir_does_not_bypass_no_fail(
+        self, envelope: Envelope, no_fail: bool
+    ) -> None:
+        blocked = envelope.root / "blocked"
+        blocked.write_text("not a directory")
+        envelope.write(framework={"workdir": str(blocked), "no_fail": no_fail})
+        assert envelope.run() == (0 if no_fail else 1)
+        output = envelope.result()
+        assert output.status == ("skipped" if no_fail else "failure")
+        assert output.outputs.rust_project is None
+        assert (envelope.source / "src" / "lib.rs").read_text() == "// original\n"
+
+    @pytest.mark.parametrize("missing", [None, "missing"])
+    def test_an_unavailable_input_cannot_be_forwarded(
+        self, envelope: Envelope, missing: str | None
+    ) -> None:
+        envelope.write(
+            no_fail=True,
+            inputs={"rust_project": str(envelope.root / missing) if missing else None},
+        )
+        assert envelope.run() == 1
+        assert envelope.result().status == "failure"
+
+    @pytest.mark.usefixtures("passing_build")
+    @pytest.mark.parametrize("no_fail", [False, True])
+    def test_instrumentation_failure_discards_earlier_repairs(
+        self, envelope: Envelope, monkeypatch: pytest.MonkeyPatch, no_fail: bool
+    ) -> None:
+        def repair(workspace: Path) -> None:
+            (workspace / "src" / "lib.rs").write_text("// repaired\n")
+
+        def crash(
+            _self: AxmViolationTool, workspace: Path, *, evidence: Path | None = None
+        ) -> InstrumentationReport:
+            assert (workspace / "src" / "lib.rs").read_text() == "// repaired\n"
+            raise InstrumentationError("instrumented test execution failed: SIGSEGV")
+
+        tools = (
+            PtrOffsetTool(
+                ReplayInstrumentation([parse_report(ONE_SITE), parse_report(CLEAN)])
+            ),
+            AxmViolationTool(ReplayInstrumentation([parse_report(CLEAN)])),
+        )
+        monkeypatch.setattr(runner, "active_tools_for", lambda *_: tools)
+        monkeypatch.setattr(runner, "get_agent", lambda *_: FakeAgentBinary(repair))
+        monkeypatch.setattr(AxmViolationTool, "report", crash)
+        envelope.write(no_fail=no_fail)
+
+        assert envelope.run() == (0 if no_fail else 1)
+        output = envelope.result()
+        assert output.status == ("skipped" if no_fail else "failure")
+        reason = output.metadata["skip_reason"] if no_fail else output.error
+        assert reason is not None
+        assert "instrumented test execution failed: SIGSEGV" in reason
+        assert output.outputs.rust_project is None
+        assert not envelope.rust_out.exists()
+        assert (envelope.source / "src" / "lib.rs").read_text() == "// original\n"
+        assert not (envelope.source / ".git").exists()
+        attempt_dir = envelope.artifacts / "iterations" / "01-ptr-offset" / "01"
+        verdict = json.loads((attempt_dir / "verdict.json").read_text())
+        assert verdict["decision"] == "accept"
+        assert StageOutput.read(envelope.artifacts / OUTPUT_NAME) == output
+        assert "SIGSEGV" in (envelope.artifacts / LOG_NAME).read_text()
+        assert not list(envelope.workdir.iterdir())
+
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    def test_explicit_termination_remains_a_failure(
+        self,
+        envelope: Envelope,
+        monkeypatch: pytest.MonkeyPatch,
+        cleanup_fails: bool,
+    ) -> None:
+        def stopped(*_: Any) -> None:
+            raise Terminated("received SIGTERM")
+
+        original_iterdir = Path.iterdir
+
+        def iterdir(path: Path) -> Any:
+            if cleanup_fails and path == envelope.workdir:
+                raise OSError("workdir is unreadable")
+            return original_iterdir(path)
+
+        monkeypatch.setattr(runner, "run", stopped)
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+        envelope.write(no_fail=True)
+        assert envelope.run() == 1
+        output = envelope.result()
+        assert output.status == "failure"
+        assert "Terminated: received SIGTERM" in (output.error or "")
+        assert StageOutput.read(envelope.artifacts / OUTPUT_NAME) == output
 
 
 class TestConfigTable:

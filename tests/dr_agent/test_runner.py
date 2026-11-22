@@ -446,8 +446,9 @@ class TestSigterm:
                 cleaned_up = True
         assert cleaned_up
 
+    @pytest.mark.parametrize("no_fail", [False, True])
     def test_a_stopped_run_still_leaves_a_failure_envelope(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_fail: bool
     ) -> None:
         def stopped(*_: Any) -> RunResult:
             sigterm_once().join()
@@ -461,7 +462,9 @@ class TestSigterm:
 
         before = signal.getsignal(signal.SIGTERM)
 
-        output = runner_mod.execute(config, stage_id="discipline_repair")
+        output = runner_mod.execute(
+            config, stage_id="discipline_repair", no_fail=no_fail
+        )
 
         assert output.status == "failure"
         envelope = json.loads(

@@ -112,10 +112,15 @@ def deliver(workspace: Path, destination: Path) -> Path:
 
 def clean_workdir(workdir: Path, preserve: Path | None = None) -> None:
     """Sweep workdir clean, preserving `preserve` path if nested inside."""
-    if not workdir.exists():
+    try:
+        if not workdir.exists():
+            return
+        preserve_resolved = preserve.resolve() if preserve is not None else None
+        items = list(workdir.iterdir())
+    except Exception as error:
+        logger.warning("failed to inspect workdir %s: %s", workdir, error)
         return
-    preserve_resolved = preserve.resolve() if preserve is not None else None
-    for item in list(workdir.iterdir()):
+    for item in items:
         try:
             item_resolved = item.resolve()
             if preserve_resolved is not None and (
