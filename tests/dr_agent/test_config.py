@@ -125,3 +125,38 @@ def test_file_targets_do_without_debug_info(tmp_path: Path) -> None:
         rust_project=tmp_path / "in", output=tmp_path / "out", debuginfo=False
     )
     assert config.debuginfo is False
+
+
+class TestReplayFor:
+    """Which recorded reports a tool replays in place of its analyzer."""
+
+    def test_a_tool_replays_its_own_list(self, tmp_path: Path) -> None:
+        config = RunConfig(
+            rust_project=tmp_path / "in",
+            output=tmp_path / "out",
+            replay=(tmp_path / "shared.json",),
+            ptr_offset_replay=(tmp_path / "ptr.json",),
+            axm_replay=(tmp_path / "axm-0.json", tmp_path / "axm-1.json"),
+        )
+        assert config.replay_for("ptr-offset") == (tmp_path / "ptr.json",)
+        assert config.replay_for("axm-violation") == (
+            tmp_path / "axm-0.json",
+            tmp_path / "axm-1.json",
+        )
+
+    def test_without_one_it_replays_the_shared_list(self, tmp_path: Path) -> None:
+        config = RunConfig(
+            rust_project=tmp_path / "in",
+            output=tmp_path / "out",
+            replay=(tmp_path / "shared.json",),
+            axm_replay=(tmp_path / "axm.json",),
+        )
+        assert config.replay_for("ptr-offset") == (tmp_path / "shared.json",)
+
+    def test_without_any_it_runs_live(self, tmp_path: Path) -> None:
+        config = RunConfig(
+            rust_project=tmp_path / "in",
+            output=tmp_path / "out",
+            axm_replay=(tmp_path / "axm.json",),
+        )
+        assert config.replay_for("ptr-offset") == ()

@@ -65,7 +65,26 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=None,
         metavar="REPORT",
-        help="replay these reports instead of running the instrumentation tool",
+        help=(
+            "replay these reports instead of running every tool's instrumentation "
+            "(each tool replays them from the first)"
+        ),
+    )
+    parser.add_argument(
+        "--ptr-offset-replay",
+        type=Path,
+        nargs="+",
+        default=None,
+        metavar="REPORT",
+        help="replay these reports instead of running the ptr-offset analyzer",
+    )
+    parser.add_argument(
+        "--axm-replay",
+        type=Path,
+        nargs="+",
+        default=None,
+        metavar="REPORT",
+        help="replay these reports instead of running the axm-violation analyzer",
     )
     parser.add_argument(
         "--tools",
@@ -248,6 +267,8 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         axm_group_by=args.axm_group_by,
         max_attempts_per_target=args.max_attempts_per_target,
         replay=tuple(args.replay or ()),
+        ptr_offset_replay=tuple(args.ptr_offset_replay or ()),
+        axm_replay=tuple(args.axm_replay or ()),
         tools=tuple(args.tools),
         ptr_offset_analyzer_root=args.ptr_offset_analyzer_root,
         axm_analyzer_root=args.axm_analyzer_root,

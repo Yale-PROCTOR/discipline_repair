@@ -105,7 +105,17 @@ class RunConfig(BaseModel):
     """One test vector under axm-violation instrumentation."""
 
     replay: tuple[Path, ...] = ()
-    """Recorded reports, replayed in place of the instrumentation tool."""
+    """Recorded reports, replayed in place of every tool's instrumentation.
+
+    Each tool replays them from the first, so this suits a run of one tool; the
+    per-tool lists below replace it for their tool.
+    """
+
+    ptr_offset_replay: tuple[Path, ...] = ()
+    """Recorded ptr-offset reports, replayed in place of its analyzer."""
+
+    axm_replay: tuple[Path, ...] = ()
+    """Recorded axm-violation reports, replayed in place of its analyzer."""
 
     tools: tuple[str, ...] = ("ptr-offset", "axm-violation")
     """Active discipline repair tools to run in sequence
@@ -157,6 +167,17 @@ class RunConfig(BaseModel):
                     "recovered and every target would be file level"
                 )
         return self
+
+    def replay_for(self, tool_name: str) -> tuple[Path, ...]:
+        """The reports `tool_name` replays: its own list, else the shared one.
+
+        Empty means the tool runs its live analyzer.
+        """
+        own = {
+            "ptr-offset": self.ptr_offset_replay,
+            "axm-violation": self.axm_replay,
+        }.get(tool_name, ())
+        return own or self.replay
 
     @classmethod
     def under(cls, run_dir: Path, **options: Any) -> RunConfig:

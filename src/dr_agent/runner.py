@@ -135,10 +135,11 @@ def active_tools_for(
     tools: list[DisciplineTool] = []
     for tool_name in config.tools:
         instrumentation: Instrumentation
+        replay = config.replay_for(tool_name)
         if tool_name == "ptr-offset":
-            if config.replay:
+            if replay:
                 instrumentation = ReplayInstrumentation.from_files(
-                    config.replay, PtrOffsetOccurrence
+                    replay, PtrOffsetOccurrence
                 )
             else:
                 art_dir = artifacts.path(f"instrument/{tool_name}")
@@ -160,9 +161,9 @@ def active_tools_for(
                 )
             )
         elif tool_name == "axm-violation":
-            if config.replay:
+            if replay:
                 instrumentation = ReplayInstrumentation.from_files(
-                    config.replay, AxmViolationOccurrence
+                    replay, AxmViolationOccurrence
                 )
             else:
                 art_dir = artifacts.path(f"instrument/{tool_name}")

@@ -398,3 +398,37 @@ class TestTimeouts:
 
         assert getattr(build_cli_config(args), field) == 7.5
         assert getattr(build_stage_config(stage_input), field) == 7.5
+
+
+@pytest.mark.parametrize("field", ["replay", "ptr_offset_replay", "axm_replay"])
+def test_the_cli_sets_a_replay_as_the_stage_does(tmp_path: Path, field: str) -> None:
+    from dr_agent.envelope import StageInput
+    from dr_agent.main import build_cli_config, build_parser
+    from dr_agent.stage import build_stage_config
+
+    reports = [tmp_path / "a.json", tmp_path / "b.json"]
+    args = build_parser().parse_args(
+        [
+            "--rust-project",
+            str(tmp_path / "in"),
+            "--run-dir",
+            str(tmp_path / "run"),
+            f"--{field.replace('_', '-')}",
+            *map(str, reports),
+        ]
+    )
+    stage_input = StageInput.model_validate(
+        {
+            "schema_version": 1,
+            "run_id": "r",
+            "stage_id": "discipline_repair",
+            "stage_index": 2,
+            "inputs": {"rust_project": str(tmp_path / "in")},
+            "outputs": {"rust_project": str(tmp_path / "out")},
+            "config": {field: list(map(str, reports))},
+            "framework": {},
+        }
+    )
+
+    assert getattr(build_cli_config(args), field) == tuple(reports)
+    assert getattr(build_stage_config(stage_input), field) == tuple(reports)

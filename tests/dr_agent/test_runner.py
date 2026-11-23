@@ -198,6 +198,31 @@ def test_active_tools_with_replay(tmp_path: Path) -> None:
     assert tools[1].report(tmp_path / "in").is_clean
 
 
+def test_active_tools_replay_their_own_reports(tmp_path: Path) -> None:
+    """Each tool starts its own list from the first, so a two-tool run replays."""
+    ptr_file = tmp_path / "ptr.json"
+    ptr_file.write_text(
+        '{"occurrences": [{"file": "src/lib.rs", "span": 3, "value": -1}]}'
+    )
+    axm_files = [tmp_path / f"axm-{index}.json" for index in range(2)]
+    axm_files[0].write_text(
+        '{"occurrences": [{"file": "src/a.rs", "span": 1, "access": "write"},'
+        ' {"file": "src/b.rs", "span": 2, "access": "read"}]}'
+    )
+    axm_files[1].write_text('{"occurrences": []}')
+    config = RunConfig(
+        rust_project=tmp_path / "in",
+        output=tmp_path / "out",
+        ptr_offset_replay=(ptr_file,),
+        axm_replay=tuple(axm_files),
+        tools=("ptr-offset", "axm-violation"),
+    )
+    ptr, axm = active_tools_for(config, RunArtifacts(tmp_path / "artifacts"))
+    assert len(ptr.report(tmp_path / "in").occurrences) == 1
+    assert len(axm.report(tmp_path / "in").occurrences) == 2
+    assert axm.report(tmp_path / "in").is_clean
+
+
 def test_success_extracts_usage_telemetry(tmp_path: Path) -> None:
     config = RunConfig(
         rust_project=tmp_path / "in",
