@@ -32,7 +32,7 @@ def test_claude_code_agent_build_command_default_model(tmp_path: Path) -> None:
     assert cmd == [
         "claude",
         "-p",
-        f"@{prompt_file.name}",
+        "@.prompts/prompt.md",
         "--verbose",
         "--output-format",
         "stream-json",
@@ -62,7 +62,7 @@ def test_claude_code_agent_build_command_custom_model(tmp_path: Path) -> None:
     assert cmd == [
         "claude",
         "-p",
-        f"@{prompt_file.name}",
+        "@.prompts/prompt.md",
         "--verbose",
         "--output-format",
         "stream-json",
@@ -80,6 +80,23 @@ def test_claude_code_agent_build_command_custom_model(tmp_path: Path) -> None:
         "claude-3-7-sonnet",
         "--debug",
     ]
+
+
+def test_the_mention_attaches_the_written_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code resolves an @-mention from its working directory; a mention
+    that resolves to nothing reaches the model as bare text."""
+    attached: list[str] = []
+
+    def fake_run(argv, *, cwd, **_):  # noqa: ANN001, ANN003 - test double
+        mention = argv[argv.index("-p") + 1]
+        attached.append((cwd / mention.removeprefix("@")).read_text())
+        return CommandResult(argv=tuple(argv), exit_code=0)
+
+    monkeypatch.setattr("dr_agent.command.run_command", fake_run)
+    ClaudeCodeAgent().run("repair this", tmp_path, timeout_s=1.0)
+    assert attached == ["repair this"]
 
 
 def test_claude_code_model_override_passed_through(

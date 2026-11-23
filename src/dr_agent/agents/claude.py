@@ -53,11 +53,13 @@ class ClaudeCodeAgent(BaseAgentBinary):
         workspace_dir: Path,
         prompt_file: Path,
     ) -> list[str]:
-        del workspace_dir
+        # An @-mention attaches the file only by its path from the working
+        # directory; a name that resolves to nothing is passed on as bare text.
+        mention = prompt_file.relative_to(workspace_dir).as_posix()
         cmd = [
             self.binary,
             "-p",
-            f"@{prompt_file.name}",
+            f"@{mention}",
             "--verbose",  # print mode streams JSON only with it
             "--output-format",
             "stream-json",
