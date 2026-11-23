@@ -28,11 +28,19 @@ from dr_agent.models import (
     RunResult,
     TestOutcome,
     TestResult,
+    ToolResult,
 )
-from dr_agent.runner import OUTPUT_NAME, Terminated, _success, active_tools_for
+from dr_agent.runner import (
+    OUTPUT_NAME,
+    Terminated,
+    _report,
+    _success,
+    active_tools_for,
+)
 from dr_agent.runner import test_runner_for as runner_for
 from dr_agent.testrunner import NullTestRunner, TestinfraRunner
 from dr_agent.tools.axm_violation.discipline import AxmViolationTool
+from dr_agent.tools.base import Occurrence
 from dr_agent.tools.ptr_offset.discipline import PtrOffsetTool
 
 
@@ -236,6 +244,7 @@ def test_success_extracts_usage_telemetry(tmp_path: Path) -> None:
         iterations=(
             IterationRecord(
                 index=1,
+                tool="ptr-offset",
                 target=RepairTarget(
                     file=Path("src/lib.rs"),
                     function=None,
@@ -279,6 +288,7 @@ def test_success_extracts_tool_calls_fallback_for_calls(tmp_path: Path) -> None:
         iterations=(
             IterationRecord(
                 index=1,
+                tool="ptr-offset",
                 target=RepairTarget(
                     file=Path("src/lib.rs"),
                     function=None,
@@ -314,6 +324,7 @@ def test_success_surfaces_tests_warnings(tmp_path: Path) -> None:
         iterations=(
             IterationRecord(
                 index=1,
+                tool="ptr-offset",
                 target=RepairTarget(
                     file=Path("src/lib.rs"),
                     function=None,
@@ -489,3 +500,86 @@ class TestSigterm:
         assert envelope["status"] == "failure"
         assert "Terminated: received SIGTERM" in json.dumps(envelope)
         assert signal.getsignal(signal.SIGTERM) is before
+
+
+def _sites(count: int) -> InstrumentationReport:
+    return InstrumentationReport(
+        occurrences=tuple(
+            Occurrence.model_validate({"file": "src/lib.rs", "span": line})
+            for line in range(1, count + 1)
+        )
+    )
+
+
+def _two_tools() -> RunResult:
+    """A ptr-offset tool that repaired 2 sites, then an axm one that left 1 of 3."""
+    target = RepairTarget(file=Path("src/lib.rs"), function=None, occurrences=())
+    return RunResult(
+        baseline=_sites(5),
+        final=_sites(1),
+        unrepaired=("src/lib.rs::<file>",),
+        tools=(
+            ToolResult(tool="ptr-offset", baseline=_sites(2), final=_sites(0)),
+            ToolResult(
+                tool="axm-violation",
+                baseline=_sites(3),
+                final=_sites(1),
+                unrepaired=("src/lib.rs::<file>",),
+            ),
+        ),
+        iterations=(
+            IterationRecord(
+                index=1,
+                tool="ptr-offset",
+                target=target,
+                verdict=GateVerdict(
+                    decision=GateDecision.ACCEPT,
+                    build=BuildResult(ok=True, exit_code=0),
+                    tests=TestResult(outcome=TestOutcome.PASSED),
+                ),
+            ),
+            IterationRecord(
+                index=2,
+                tool="axm-violation",
+                target=target,
+                verdict=GateVerdict(
+                    decision=GateDecision.REJECT,
+                    build=BuildResult(ok=False, exit_code=1),
+                    tests=TestResult(outcome=TestOutcome.PASSED),
+                    reasons=("build failed (exit 1)",),
+                ),
+            ),
+        ),
+    )
+
+
+def test_success_counts_each_tool_apart(tmp_path: Path) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in", output=tmp_path / "out", agent="fake"
+    )
+    output = _success(config, _two_tools(), stage_id="discipline_repair")
+    assert output.metrics["baseline_occurrences"] == 5
+    assert output.metrics["remaining_occurrences"] == 1
+    assert output.metrics["occurrences_by_tool"] == {
+        "ptr-offset": {"baseline": 2, "remaining": 0},
+        "axm-violation": {"baseline": 3, "remaining": 1},
+    }
+
+
+def test_the_report_has_a_block_per_tool(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("INFO", logger="dr_agent.runner"):
+        _report(_two_tools())
+    assert (
+        "[ptr-offset]\n"
+        "baseline occurrences: 2\n"
+        "remaining occurrences: 0\n"
+        "iterations: 1\n"
+        "  1. src/lib.rs::<file>: accepted\n"
+        "\n"
+        "[axm-violation]\n"
+        "baseline occurrences: 3\n"
+        "remaining occurrences: 1\n"
+        "iterations: 1\n"
+        "  2. src/lib.rs::<file>: rejected: build failed (exit 1)\n"
+        "unrepaired targets: src/lib.rs::<file>\n"
+    ) in caplog.text

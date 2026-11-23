@@ -239,6 +239,38 @@ class TestConvergence:
         assert result.iterations[0].index == 1
         assert result.iterations[1].index == 2
 
+    def test_each_tool_keeps_its_own_counts(self, config: RunConfig) -> None:
+        """The run's totals mix tools; what each one found and left stays apart."""
+        axm_site = TestCauseTargets.site
+        axm_before = InstrumentationReport(
+            occurrences=(axm_site(1, "src/lib.rs:9:5"), axm_site(2, "src/lib.rs:7:5"))
+        )
+        axm_after = InstrumentationReport(occurrences=(axm_site(2, "src/lib.rs:7:5"),))
+        result = run_repair(
+            config.model_copy(update={"max_attempts_per_target": 1}),
+            tools=[
+                PtrOffsetTool(ReplayInstrumentation([report(81), report()])),
+                AxmViolationTool(ReplayInstrumentation([axm_before, axm_after])),
+            ],
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        counts = {
+            tool.tool: (len(tool.baseline.occurrences), len(tool.final.occurrences))
+            for tool in result.tools
+        }
+        assert counts == {"ptr-offset": (1, 0), "axm-violation": (2, 1)}
+        assert [tool.unrepaired for tool in result.tools] == [
+            (),
+            ("write at src/lib.rs:7:5",),
+        ]
+        assert len(result.baseline.occurrences) == 3
+        assert [record.tool for record in result.iterations] == [
+            "ptr-offset",
+            "axm-violation",
+            "axm-violation",
+        ]
+
 
 @pytest.mark.usefixtures("passing_build")
 class TestRejection:

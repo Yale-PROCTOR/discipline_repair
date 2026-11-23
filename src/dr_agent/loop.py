@@ -23,6 +23,7 @@ from dr_agent.models import (
     RunResult,
     TestOutcome,
     TestResult,
+    ToolResult,
 )
 from dr_agent.prompts import (
     PROMPTS_DIR,
@@ -101,6 +102,7 @@ def run_repair(
 
             all_iterations: list[IterationRecord] = []
             all_unrepaired: list[str] = []
+            all_tools: list[ToolResult] = []
             baseline_occurrences: list[Occurrence] = []
             final_occurrences: list[Occurrence] = []
 
@@ -119,6 +121,7 @@ def run_repair(
                 )
                 all_iterations.extend(tool_result.iterations)
                 all_unrepaired.extend(tool_result.unrepaired)
+                all_tools.extend(tool_result.tools)
                 baseline_occurrences.extend(tool_result.baseline.occurrences)
                 final_occurrences.extend(tool_result.final.occurrences)
 
@@ -137,6 +140,7 @@ def run_repair(
             return RunResult(
                 baseline=combined_baseline,
                 final=combined_final,
+                tools=tuple(all_tools),
                 iterations=tuple(all_iterations),
                 unrepaired=tuple(sorted(all_unrepaired)),
                 resumed=resumed.summary() if config.resume else None,
@@ -401,7 +405,11 @@ def _iterate(
         )
 
         record = IterationRecord(
-            index=index, target=target, agent=agent_run, verdict=verdict
+            index=index,
+            tool=tool.name,
+            target=target,
+            agent=agent_run,
+            verdict=verdict,
         )
         iterations.append(record)
         if artifacts is not None:
@@ -454,11 +462,20 @@ def _iterate(
     if checkpoints_enabled:
         project_ops.checkpoint(workspace, f"dr-agent teardown {tool.name}")
 
+    unrepaired = tuple(sorted(ledger.abandoned.values()))
     return RunResult(
         baseline=baseline,
         final=current,
+        tools=(
+            ToolResult(
+                tool=tool.name,
+                baseline=baseline,
+                final=current,
+                unrepaired=unrepaired,
+            ),
+        ),
         iterations=tuple(iterations),
-        unrepaired=tuple(sorted(ledger.abandoned.values())),
+        unrepaired=unrepaired,
     )
 
 

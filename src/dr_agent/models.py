@@ -290,6 +290,8 @@ class IterationRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     index: int
+    tool: str
+    """The discipline tool whose target this was."""
     target: RepairTarget
     agent: AgentRun | None = None
     verdict: GateVerdict | None = None
@@ -309,13 +311,33 @@ class ResumedRun(BaseModel):
     """Where the evidence of iterations a stop cut short was set aside."""
 
 
+class ToolResult(BaseModel):
+    """What one discipline tool found and left behind.
+
+    Each tool measures the tree as the tools before it left it, so its baseline
+    is taken when it starts, not on the input.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tool: str
+    baseline: InstrumentationReport
+    final: InstrumentationReport
+    unrepaired: tuple[str, ...] = ()
+    """Labels of this tool's targets we gave up on."""
+
+
 class RunResult(BaseModel):
     """The outcome of a whole discipline-repair run."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     baseline: InstrumentationReport
+    """Every tool's baseline together; `tools` keeps them apart."""
     final: InstrumentationReport
+    """Every tool's final report together; `tools` keeps them apart."""
+    tools: tuple[ToolResult, ...] = ()
+    """Each tool's own baseline and final report, in the order they ran."""
     iterations: tuple[IterationRecord, ...] = ()
     unrepaired: tuple[str, ...] = ()
     """Labels of targets we gave up on within the iteration budget."""

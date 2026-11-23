@@ -270,6 +270,13 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
         metrics={
             "baseline_occurrences": len(result.baseline.occurrences),
             "remaining_occurrences": len(result.final.occurrences),
+            "occurrences_by_tool": {
+                tool.tool: {
+                    "baseline": len(tool.baseline.occurrences),
+                    "remaining": len(tool.final.occurrences),
+                }
+                for tool in result.tools
+            },
             "iterations": len(result.iterations),
             "resumed_iterations": result.resumed.iterations if result.resumed else 0,
             "repaired_all": result.repaired_all,
@@ -295,20 +302,21 @@ def _metadata(config: RunConfig) -> dict[str, Any]:
 def _report(result: RunResult) -> None:
     lines = ""
 
-    lines += f"baseline occurrences: {len(result.baseline.occurrences)}\n"
-    lines += f"remaining occurrences: {len(result.final.occurrences)}\n"
-    lines += f"iterations: {len(result.iterations)}\n"
-
-    for record in result.iterations:
-        index = record.index
-        label = record.target.title
-        verdict = record.verdict
-        status = "accepted" if verdict and verdict.accepted else "rejected"
-        detail = "; ".join(verdict.reasons) if verdict and verdict.reasons else ""
-        lines += f"  {index}. {label}: {status} {detail}\n"
-
-    if result.unrepaired:
-        lines += f"unrepaired targets: {', '.join(result.unrepaired)}\n"
+    for tool in result.tools:
+        records = [it for it in result.iterations if it.tool == tool.tool]
+        lines += f"[{tool.tool}]\n"
+        lines += f"baseline occurrences: {len(tool.baseline.occurrences)}\n"
+        lines += f"remaining occurrences: {len(tool.final.occurrences)}\n"
+        lines += f"iterations: {len(records)}\n"
+        for record in records:
+            verdict = record.verdict
+            status = "accepted" if verdict and verdict.accepted else "rejected"
+            if verdict and verdict.reasons:
+                status += f": {'; '.join(verdict.reasons)}"
+            lines += f"  {record.index}. {record.target.title}: {status}\n"
+        if tool.unrepaired:
+            lines += f"unrepaired targets: {', '.join(tool.unrepaired)}\n"
+        lines += "\n"
 
     cum = result.cumulative_metrics
     if cum.get("total_tokens"):
