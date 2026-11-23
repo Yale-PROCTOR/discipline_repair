@@ -320,10 +320,15 @@ def _report(result: RunResult) -> None:
 
     cum = result.cumulative_metrics
     if cum.get("total_tokens"):
-        lines += (
-            f"tokens: total={cum['total_tokens']} "
-            f"(in={cum['input_tokens']}, out={cum['output_tokens']})\n"
-        )
+        # The total counts cached input too, so its parts are listed for it to add
+        # up; a cache count an agent does not measure stays zero and is left out.
+        parts = [f"in={cum['input_tokens']}"]
+        if cum.get("cached_read_tokens"):
+            parts.append(f"cache read={cum['cached_read_tokens']}")
+        if cum.get("cached_write_tokens"):
+            parts.append(f"cache write={cum['cached_write_tokens']}")
+        parts.append(f"out={cum['output_tokens']}")
+        lines += f"tokens: total={cum['total_tokens']} ({', '.join(parts)})\n"
     if cum.get("cost_usd"):
         lines += f"cost: ${cum['cost_usd']:.4f}\n"
 

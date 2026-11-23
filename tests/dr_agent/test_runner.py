@@ -583,3 +583,48 @@ def test_the_report_has_a_block_per_tool(caplog: pytest.LogCaptureFixture) -> No
         "  2. src/lib.rs::<file>: rejected: build failed (exit 1)\n"
         "unrepaired targets: src/lib.rs::<file>\n"
     ) in caplog.text
+
+
+def _with_tokens(metrics: AgentMetrics) -> RunResult:
+    result = _two_tools()
+    first, *rest = result.iterations
+    agent = AgentRun(binary="claude", exit_code=0, metrics=metrics)
+    first = first.model_copy(update={"agent": agent})
+    return result.model_copy(update={"iterations": (first, *rest)})
+
+
+def test_the_token_line_adds_up(caplog: pytest.LogCaptureFixture) -> None:
+    """The total counts the cached input; its parts are there to add up to it."""
+    with caplog.at_level("INFO", logger="dr_agent.runner"):
+        _report(
+            _with_tokens(
+                AgentMetrics(
+                    total_tokens=962680,
+                    input_tokens=92,
+                    cached_read_tokens=840026,
+                    cached_write_tokens=101554,
+                    output_tokens=21008,
+                )
+            )
+        )
+    assert (
+        "tokens: total=962680 "
+        "(in=92, cache read=840026, cache write=101554, out=21008)\n"
+    ) in caplog.text
+
+
+def test_an_unmeasured_cache_count_is_left_out(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("INFO", logger="dr_agent.runner"):
+        _report(
+            _with_tokens(
+                AgentMetrics(
+                    total_tokens=1300,
+                    input_tokens=1000,
+                    cached_read_tokens=100,
+                    output_tokens=200,
+                )
+            )
+        )
+    assert "tokens: total=1300 (in=1000, cache read=100, out=200)\n" in caplog.text
