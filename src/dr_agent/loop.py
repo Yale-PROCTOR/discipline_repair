@@ -33,6 +33,7 @@ from dr_agent.prompts import (
     render_sites,
 )
 from dr_agent.resume import (
+    ITERATIONS_DIR,
     TARGET_FILE,
     Ledger,
     Resumed,
@@ -58,8 +59,15 @@ _BUILD_FAILED_TESTS = TestResult(
 )
 
 
-BASELINE_DIR = "baseline"
-"""Where each tool's baseline report goes in the evidence, as `<tool>.json`."""
+INSTRUMENT_DIR = "instrument"
+"""Where in a measurement's directory the analyzer keeps its raw output."""
+BASELINE_FILE = "baseline.json"
+
+
+def baseline_dir(offset: int, tool: str) -> str:
+    """Where a tool's first measurement goes in the evidence, beside the
+    iterations: numbered after the last iteration before it, whose code it saw."""
+    return f"{ITERATIONS_DIR}/{offset:02d}-baseline_{tool.replace('-', '_')}"
 
 
 def run_repair(
@@ -133,13 +141,6 @@ def run_repair(
                 occurrences=tuple(baseline_occurrences)
             )
             combined_final = InstrumentationReport(occurrences=tuple(final_occurrences))
-
-            if artifacts is not None:
-                # One report per tool, each replayable as that tool's own.
-                for result in all_tools:
-                    artifacts.write_model(
-                        f"{BASELINE_DIR}/{result.tool}.json", result.baseline
-                    )
 
             agent.teardown_workspace(workspace)
             project_ops.deliver(workspace, config.output)
@@ -282,7 +283,15 @@ def _iterate(
     if state is None:
         state = ToolState(Ledger(config.max_attempts_per_target))
     ledger = state.ledger
-    current = tool.report(workspace)
+    measured = baseline_dir(iteration_offset, tool.name)
+    current = tool.report(
+        workspace,
+        evidence=_evidence(artifacts, f"{measured}/{INSTRUMENT_DIR}"),
+    )
+    if artifacts is not None:
+        # What this measurement saw; on a resumed run that is the code the replayed
+        # repairs rebuilt, while the tool's baseline stays the stopped run's.
+        artifacts.write_model(f"{measured}/{BASELINE_FILE}", current)
     baseline = state.baseline or current
     logger.info(
         "[%s] baseline: %d occurrence(s); targets by %s",
@@ -338,7 +347,7 @@ def _iterate(
         )
         # Written before the agent runs, so an attempt cut short by a kill still
         # has its prompt and the transcript streamed so far.
-        where = f"iterations/{index:02d}"
+        where = f"{ITERATIONS_DIR}/{index:02d}"
         transcript: Path | None = None
         if artifacts is not None:
             artifacts.write_model(
@@ -410,6 +419,7 @@ def _iterate(
             tests=tests,
             before=current,
             warnings=integrity,
+            evidence=_evidence(artifacts, f"{where}/{INSTRUMENT_DIR}"),
         )
 
         record = IterationRecord(
@@ -516,6 +526,11 @@ def _record_attempt(
         artifacts.write_model(f"{where}/after.json", after)
 
 
+def _evidence(artifacts: RunArtifacts | None, relative: str) -> Path | None:
+    """Where in the evidence an analyzer call keeps its raw output, if anywhere."""
+    return artifacts.path(relative) if artifacts is not None else None
+
+
 def _assess(
     *,
     config: RunConfig,
@@ -524,6 +539,7 @@ def _assess(
     tests: TestRunner,
     before: InstrumentationReport,
     warnings: Sequence[str] = (),
+    evidence: Path | None = None,
 ) -> tuple[GateVerdict, InstrumentationReport | None]:
     """Gather our own evidence and judge the attempt.
 
@@ -546,7 +562,7 @@ def _assess(
     after: InstrumentationReport | None
     notes: list[str] = [*warnings, *test_result.warnings]
     try:
-        after = tool.report(workspace)
+        after = tool.report(workspace, evidence=evidence)
     except InstrumentationError as error:
         logger.error("re-instrumentation failed: %s", error)
         after = None

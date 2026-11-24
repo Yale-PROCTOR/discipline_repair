@@ -21,7 +21,7 @@ from dr_agent.artifacts import (
 )
 from dr_agent.config import RunConfig
 from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput, UsageSummary
-from dr_agent.instrument import ReplayInstrumentation, calls_kept
+from dr_agent.instrument import ReplayInstrumentation
 from dr_agent.loop import run_repair
 from dr_agent.models import RunResult
 from dr_agent.testrunner import NullTestRunner, TestinfraRunner, TestRunner
@@ -117,7 +117,7 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
 
     result = run_repair(
         config,
-        tools=active_tools_for(config, artifacts),
+        tools=active_tools_for(config),
         agent=get_agent(config.agent, config.model),
         tests=test_runner_for(config),
         artifacts=artifacts,
@@ -128,9 +128,7 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
     return result
 
 
-def active_tools_for(
-    config: RunConfig, artifacts: RunArtifacts
-) -> tuple[DisciplineTool, ...]:
+def active_tools_for(config: RunConfig) -> tuple[DisciplineTool, ...]:
     """Return the sequential suite of discipline repair tools active for the run."""
     tools: list[DisciplineTool] = []
     for tool_name in config.tools:
@@ -142,16 +140,13 @@ def active_tools_for(
                     replay, PtrOffsetOccurrence
                 )
             else:
-                art_dir = artifacts.path(f"instrument/{tool_name}")
                 instrumentation = PtrOffsetAnalyzer(
                     config.ptr_offset_analyzer_root,
                     testinfra_root=config.testinfra_root,
                     test_vectors=config.test_vectors,
                     timeout_s=config.ptr_offset_analyzer_timeout_s,
                     vector_timeout_s=config.ptr_offset_vector_timeout_s,
-                    artifacts=art_dir,
                     debuginfo=config.debuginfo,
-                    calls=calls_kept(art_dir) if config.resume else 0,
                 )
             tools.append(
                 PtrOffsetTool(
@@ -166,16 +161,13 @@ def active_tools_for(
                     replay, AxmViolationOccurrence
                 )
             else:
-                art_dir = artifacts.path(f"instrument/{tool_name}")
                 instrumentation = AxmViolationAnalyzer(
                     config.axm_analyzer_root,
                     testinfra_root=config.testinfra_root,
                     test_vectors=config.test_vectors,
                     timeout_s=config.axm_analyzer_timeout_s,
                     vector_timeout_s=config.axm_vector_timeout_s,
-                    artifacts=art_dir,
                     debuginfo=config.debuginfo,
-                    calls=calls_kept(art_dir) if config.resume else 0,
                 )
             tools.append(
                 AxmViolationTool(

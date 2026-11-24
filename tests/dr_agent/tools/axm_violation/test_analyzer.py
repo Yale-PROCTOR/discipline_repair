@@ -766,15 +766,15 @@ class TestAxmViolationAnalyzer:
         with pytest.raises(InstrumentationError, match="could not build"):
             AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
 
-    def test_the_raw_log_is_kept_compressed_in_the_artifacts(
+    def test_the_raw_log_is_kept_compressed_in_the_evidence(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
         """Written in the workspace, then compressed into the evidence; none in /tmp."""
         kept = tmp_path / "instrument"
-        AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
-        with lzma.open(kept / "001" / f"{LOG_NAME}.xz", "rt") as log:
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project, evidence=kept)
+        with lzma.open(kept / f"{LOG_NAME}.xz", "rt") as log:
             assert log.read().count("\n") == 1
-        assert not (kept / "001" / LOG_NAME).exists()
+        assert not (kept / LOG_NAME).exists()
         assert not (project / "target" / WORK_DIRNAME / LOG_NAME).exists()
 
     def test_the_log_is_written_in_the_projects_target(
@@ -784,7 +784,7 @@ class TestAxmViolationAnalyzer:
         log = Path(tool.phase("run")[2]["ANALYZER_LOG_FILE"])
         assert log == project.resolve() / "target" / WORK_DIRNAME / LOG_NAME
 
-    def test_without_artifacts_the_log_is_removed_after_reading(
+    def test_without_evidence_the_log_is_removed_after_reading(
         self, project: Path, tool: FakeTool
     ) -> None:
         report = AxmViolationAnalyzer(Path("/opt/analyzer")).report(project)
@@ -801,23 +801,23 @@ class TestAxmViolationAnalyzer:
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
         assert AxmViolationAnalyzer(Path("/opt/analyzer")).report(project).is_clean
 
-    def test_a_previous_log_in_the_artifacts_is_not_kept(
+    def test_a_previous_log_in_the_evidence_is_not_kept(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A rerun into the same artifacts must not show the last run's log."""
+        """A rerun into the same evidence must not show the last run's log."""
         kept = tmp_path / "instrument"
-        (kept / "001").mkdir(parents=True)
-        (kept / "001" / LOG_NAME).write_text(json.dumps(record(26, 26)) + "\n")
-        with lzma.open(kept / "001" / f"{LOG_NAME}.xz", "wt") as log:
+        kept.mkdir(parents=True)
+        (kept / LOG_NAME).write_text(json.dumps(record(26, 26)) + "\n")
+        with lzma.open(kept / f"{LOG_NAME}.xz", "wt") as log:
             log.write(json.dumps(record(26, 26)) + "\n")
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
         assert (
-            AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept)
-            .report(project)
+            AxmViolationAnalyzer(Path("/opt/analyzer"))
+            .report(project, evidence=kept)
             .is_clean
         )
-        assert not (kept / "001" / LOG_NAME).exists()
-        assert not (kept / "001" / f"{LOG_NAME}.xz").exists()
+        assert not (kept / LOG_NAME).exists()
+        assert not (kept / f"{LOG_NAME}.xz").exists()
 
     def test_the_lineage_log_is_kept_compressed_beside_the_log(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -825,8 +825,8 @@ class TestAxmViolationAnalyzer:
         fake = FakeTool(records=[record(2, 35)], lineage=[{"reason": "StaleMemory"}])
         monkeypatch.setattr(analyzer_mod, "run_command", fake)
         kept = tmp_path / "instrument"
-        AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
-        with lzma.open(kept / "001" / f"{LINEAGE_NAME}.xz", "rt") as lineage:
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project, evidence=kept)
+        with lzma.open(kept / f"{LINEAGE_NAME}.xz", "rt") as lineage:
             assert json.loads(lineage.read()) == {"reason": "StaleMemory"}
         assert not (project / "target" / WORK_DIRNAME / LINEAGE_NAME).exists()
 
@@ -840,44 +840,44 @@ class TestAxmViolationAnalyzer:
         fake = FakeTool(lineage=[{"reason": "new"}])
         monkeypatch.setattr(analyzer_mod, "run_command", fake)
         kept = tmp_path / "instrument"
-        analyzer = AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept)
-        analyzer.report(project)
-        analyzer.report(project)
-        for call in ("001", "002"):
+        analyzer = AxmViolationAnalyzer(Path("/opt/analyzer"))
+        analyzer.report(project, evidence=kept / "01")
+        analyzer.report(project, evidence=kept / "02")
+        for call in ("01", "02"):
             with lzma.open(kept / call / f"{LINEAGE_NAME}.xz", "rt") as lineage:
                 assert lineage.read().splitlines() == [json.dumps({"reason": "new"})]
 
-    def test_a_previous_lineage_in_the_artifacts_is_not_kept(
+    def test_a_previous_lineage_in_the_evidence_is_not_kept(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         kept = tmp_path / "instrument"
-        (kept / "001").mkdir(parents=True)
-        with lzma.open(kept / "001" / f"{LINEAGE_NAME}.xz", "wt") as lineage:
+        kept.mkdir(parents=True)
+        with lzma.open(kept / f"{LINEAGE_NAME}.xz", "wt") as lineage:
             lineage.write(json.dumps({"reason": "old"}) + "\n")
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
-        AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
-        assert not (kept / "001" / f"{LINEAGE_NAME}.xz").exists()
+        AxmViolationAnalyzer(Path("/opt/analyzer")).report(project, evidence=kept)
+        assert not (kept / f"{LINEAGE_NAME}.xz").exists()
 
     @pytest.mark.parametrize("kept", [True, False])
     def test_the_report_carries_the_concealed_sites(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept: bool
     ) -> None:
-        """Read from the lineage log, kept in the artifacts or not, and with no
+        """Read from the lineage log, kept in the evidence or not, and with no
         violation left: a repair that hides every pointer leaves a clean log."""
         site = lost("Integer", 3, 7)
         site["site"]["file"] = str(project.resolve() / "src" / "main.rs")
         fake = FakeTool(records=[], lineage=[site, lost("Load", 4, 2)])
         monkeypatch.setattr(analyzer_mod, "run_command", fake)
-        artifacts = tmp_path / "instrument" if kept else None
-        report = AxmViolationAnalyzer(
-            Path("/opt/analyzer"), artifacts=artifacts
-        ).report(project)
+        evidence = tmp_path / "instrument" if kept else None
+        report = AxmViolationAnalyzer(Path("/opt/analyzer")).report(
+            project, evidence=evidence
+        )
         assert report.is_clean
         assert [s.describe() for s in report.concealed] == [
             "src/main.rs:3:7: pointer `p` made from an integer"
         ]
 
-    def test_without_artifacts_the_lineage_log_is_removed(
+    def test_without_evidence_the_lineage_log_is_removed(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake = FakeTool(records=[record(2, 35)], lineage=[{"reason": "StaleMemory"}])
@@ -891,8 +891,8 @@ class TestAxmViolationAnalyzer:
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(run_exit=101))
         kept = tmp_path / "instrument"
         with pytest.raises(InstrumentationError):
-            AxmViolationAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
-        assert (kept / "001" / "run.out").exists()
+            AxmViolationAnalyzer(Path("/opt/analyzer")).report(project, evidence=kept)
+        assert (kept / "run.out").exists()
 
     def test_reports_occurrences_from_nested_log(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1063,7 +1063,7 @@ class TestCli:
             ["--rust-project", str(project), "--artifacts-dir", str(artifacts_dir)]
         )
         assert exit_code == 0
-        assert (artifacts_dir / "001" / "run.out").exists()
+        assert (artifacts_dir / "run.out").exists()
 
     def test_cli_report_flag_prints_the_sites_by_function(
         self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]

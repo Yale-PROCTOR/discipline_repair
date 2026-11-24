@@ -346,7 +346,9 @@ class BackwardMoveScan(Instrumentation):
     _MOVE = re.compile(r"\b\w+\.(?P<method>offset)\(-\d+\)|\b\w+\.(?P<sub>sub)\(\d+\)")
 
     @override
-    def report(self, project: Path) -> InstrumentationReport:
+    def report(
+        self, project: Path, *, evidence: Path | None = None
+    ) -> InstrumentationReport:
         occurrences = []
         lines = (project / "src" / "lib.rs").read_text().splitlines()
         for number, line in enumerate(lines, start=1):
@@ -1067,12 +1069,14 @@ class TestEvidence:
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
         )
-        assert (artifacts.root / "baseline" / "ptr-offset.json").exists()
-        assert not (artifacts.root / "iterations").exists()
+        kept = artifacts.root / "iterations"
+        assert [path.name for path in kept.iterdir()] == ["00-baseline_ptr_offset"]
+        assert (kept / "00-baseline_ptr_offset" / "baseline.json").exists()
 
     def test_each_tool_has_a_baseline_to_replay(
         self, config: RunConfig, tmp_path: Path
     ) -> None:
+        """Numbered after the iteration whose code it measured."""
         artifacts = RunArtifacts(tmp_path / "artifacts")
         axm_before = InstrumentationReport(
             occurrences=(TestCauseTargets.site(1, "src/lib.rs:9:5"),)
@@ -1089,20 +1093,55 @@ class TestEvidence:
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
         )
-        baselines = artifacts.root / "baseline"
-        assert sorted(path.name for path in baselines.iterdir()) == [
-            "axm-violation.json",
-            "ptr-offset.json",
+        kept = artifacts.root / "iterations"
+        assert sorted(path.name for path in kept.iterdir()) == [
+            "00-baseline_ptr_offset",
+            "01",
+            "01-baseline_axm_violation",
+            "02",
         ]
         assert not (artifacts.root / "baseline.json").exists()
         ptr = ReplayInstrumentation.from_files(
-            [baselines / "ptr-offset.json"], PtrOffsetOccurrence
+            [kept / "00-baseline_ptr_offset" / "baseline.json"], PtrOffsetOccurrence
         )
         axm = ReplayInstrumentation.from_files(
-            [baselines / "axm-violation.json"], AxmViolationOccurrence
+            [kept / "01-baseline_axm_violation" / "baseline.json"],
+            AxmViolationOccurrence,
         )
         assert ptr.report(tmp_path).keys() == report(81, 141).keys()
         assert axm.report(tmp_path).keys() == axm_before.keys()
+
+    def test_each_analysis_keeps_its_raw_output_with_its_iteration(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        """The baseline's beside its report; an attempt's backs its after.json."""
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        run_repair(
+            config,
+            tools=[PtrOffsetTool(KeepingScan([report(81), report()]))],
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        kept = artifacts.root / "iterations"
+        assert sorted(
+            path.relative_to(kept).as_posix() for path in kept.rglob("run.out")
+        ) == ["00-baseline_ptr_offset/instrument/run.out", "01/instrument/run.out"]
+        assert not (artifacts.root / "instrument").exists()
+
+
+class KeepingScan(ReplayInstrumentation):
+    """Replays reports, and keeps a run's output where it is told, as the
+    analyzers do."""
+
+    @override
+    def report(
+        self, project: Path, *, evidence: Path | None = None
+    ) -> InstrumentationReport:
+        if evidence is not None:
+            evidence.mkdir(parents=True, exist_ok=True)
+            (evidence / "run.out").write_text(f"call {self.calls + 1}\n")
+        return super().report(project)
 
 
 @pytest.mark.usefixtures("passing_build")

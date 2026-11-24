@@ -375,15 +375,15 @@ class TestAnalyzer:
         with pytest.raises(InstrumentationError, match="instrumenter"):
             PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
 
-    def test_the_raw_log_is_kept_compressed_in_the_artifacts(
+    def test_the_raw_log_is_kept_compressed_in_the_evidence(
         self, project: Path, tool: FakeTool, tmp_path: Path
     ) -> None:
         """Written in the workspace, then compressed into the evidence; none in /tmp."""
         kept = tmp_path / "instrument"
-        PtrOffsetAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
-        with lzma.open(kept / "001" / f"{LOG_NAME}.xz", "rt") as log:
+        PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project, evidence=kept)
+        with lzma.open(kept / f"{LOG_NAME}.xz", "rt") as log:
             assert log.read().count("\n") == 1
-        assert not (kept / "001" / LOG_NAME).exists()
+        assert not (kept / LOG_NAME).exists()
         assert not (project / "target" / WORK_DIRNAME / LOG_NAME).exists()
 
     def test_the_log_is_written_in_the_projects_target(
@@ -393,7 +393,7 @@ class TestAnalyzer:
         log = Path(tool.phase("run")[2]["ANALYZER_LOG_FILE"])
         assert log == project.resolve() / "target" / WORK_DIRNAME / LOG_NAME
 
-    def test_without_artifacts_the_log_is_removed_after_reading(
+    def test_without_evidence_the_log_is_removed_after_reading(
         self, project: Path, tool: FakeTool
     ) -> None:
         report = PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project)
@@ -410,23 +410,23 @@ class TestAnalyzer:
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
         assert PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project).is_clean
 
-    def test_a_previous_log_in_the_artifacts_is_not_kept(
+    def test_a_previous_log_in_the_evidence_is_not_kept(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A rerun into the same artifacts must not show the last run's log."""
+        """A rerun into the same evidence must not show the last run's log."""
         kept = tmp_path / "instrument"
-        (kept / "001").mkdir(parents=True)
-        (kept / "001" / LOG_NAME).write_text(json.dumps(record(26, 26)) + "\n")
-        with lzma.open(kept / "001" / f"{LOG_NAME}.xz", "wt") as log:
+        kept.mkdir(parents=True)
+        (kept / LOG_NAME).write_text(json.dumps(record(26, 26)) + "\n")
+        with lzma.open(kept / f"{LOG_NAME}.xz", "wt") as log:
             log.write(json.dumps(record(26, 26)) + "\n")
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(records=[]))
         assert (
-            PtrOffsetAnalyzer(Path("/opt/analyzer"), artifacts=kept)
-            .report(project)
+            PtrOffsetAnalyzer(Path("/opt/analyzer"))
+            .report(project, evidence=kept)
             .is_clean
         )
-        assert not (kept / "001" / LOG_NAME).exists()
-        assert not (kept / "001" / f"{LOG_NAME}.xz").exists()
+        assert not (kept / LOG_NAME).exists()
+        assert not (kept / f"{LOG_NAME}.xz").exists()
 
     def test_a_failed_run_still_leaves_its_output(
         self, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -435,8 +435,8 @@ class TestAnalyzer:
         monkeypatch.setattr(analyzer_mod, "run_command", FakeTool(run_exit=101))
         kept = tmp_path / "instrument"
         with pytest.raises(InstrumentationError):
-            PtrOffsetAnalyzer(Path("/opt/analyzer"), artifacts=kept).report(project)
-        assert (kept / "001" / "run.out").exists()
+            PtrOffsetAnalyzer(Path("/opt/analyzer")).report(project, evidence=kept)
+        assert (kept / "run.out").exists()
 
 
 class TestCli:
@@ -599,7 +599,7 @@ class TestCli:
             ["--rust-project", str(project), "--artifacts-dir", str(artifacts_dir)]
         )
         assert exit_code == 0
-        assert (artifacts_dir / "001" / "run.out").exists()
+        assert (artifacts_dir / "run.out").exists()
 
     def test_cli_report_flag_prints_the_sites_by_function(
         self, project: Path, tool: FakeTool, capsys: pytest.CaptureFixture[str]

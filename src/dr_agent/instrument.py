@@ -89,17 +89,6 @@ def keep_log(log: Path, into: Path) -> Path:
     return kept
 
 
-def calls_kept(artifacts: Path | None) -> int:
-    """How many calls an analyzer already kept in `artifacts`, one numbered
-    directory each: a resumed run numbers its own after them."""
-    if artifacts is None or not artifacts.is_dir():
-        return 0
-    return max(
-        (int(path.name) for path in artifacts.iterdir() if path.name.isdigit()),
-        default=0,
-    )
-
-
 def open_log(path: Path) -> TextIO:
     """Open an analyzer log to read line by line, kept (`.xz`) or as written."""
     if path.suffix == KEPT_LOG_SUFFIX:
@@ -152,7 +141,10 @@ class ReplayInstrumentation(Instrumentation):
         return self._calls
 
     @override
-    def report(self, project: Path) -> InstrumentationReport:
+    def report(
+        self, project: Path, *, evidence: Path | None = None
+    ) -> InstrumentationReport:
+        del evidence  # a recorded report has no raw output to keep
         index = min(self._calls, len(self._reports) - 1)
         self._calls += 1
         logger.debug("replaying report %d for %s", index, project)

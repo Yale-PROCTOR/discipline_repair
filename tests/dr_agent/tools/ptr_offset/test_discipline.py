@@ -16,8 +16,10 @@ class DummyInstrumentation(Instrumentation):
     name = "dummy-ptr"
 
     @override
-    def report(self, project: Path) -> InstrumentationReport:
-        del project
+    def report(
+        self, project: Path, *, evidence: Path | None = None
+    ) -> InstrumentationReport:
+        del project, evidence
         return InstrumentationReport()
 
 

@@ -34,9 +34,13 @@ def _run(report: InstrumentationReport, *argv: str) -> int:
             pass
 
         def report(
-            self, project: Path, *, compile_only: bool = False
+            self,
+            project: Path,
+            *,
+            compile_only: bool = False,
+            evidence: Path | None = None,
         ) -> InstrumentationReport:
-            del project, compile_only
+            del project, compile_only, evidence
             return report
 
     return cli.run(
@@ -112,7 +116,13 @@ def test_a_failed_run_names_its_log(
         def __init__(self, **_: Any) -> None:
             pass
 
-        def report(self, project: Path, *, compile_only: bool = False) -> Any:
+        def report(
+            self,
+            project: Path,
+            *,
+            compile_only: bool = False,
+            evidence: Path | None = None,
+        ) -> Any:
             raise RuntimeError("cargo build failed")
 
     log = tmp_path / "check.log"

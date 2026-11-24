@@ -37,7 +37,11 @@ OBSERVED = "by the check"
 
 class Analyzer(Protocol):
     def report(
-        self, project: Path, *, compile_only: bool = False
+        self,
+        project: Path,
+        *,
+        compile_only: bool = False,
+        evidence: Path | None = None,
     ) -> InstrumentationReport: ...
 
 
@@ -180,9 +184,12 @@ def run(
             toolchain=args.toolchain,
             timeout_s=args.timeout_s,
             vector_timeout_s=args.vector_timeout_s,
-            artifacts=args.artifacts_dir,
             debuginfo=args.debuginfo,
-        ).report(args.rust_project, compile_only=args.compile_only)
+        ).report(
+            args.rust_project,
+            compile_only=args.compile_only,
+            evidence=args.artifacts_dir,
+        )
     except Exception as exc:
         logger.error("instrumentation failed: %s", exc)
         where = f" (log: {args.log_file})" if args.log_file else ""

@@ -8,7 +8,6 @@ import pytest
 from dr_agent.instrument import (
     InstrumentationError,
     ReplayInstrumentation,
-    calls_kept,
     keep_log,
     load_report,
     open_log,
@@ -139,12 +138,3 @@ class TestKeptLogs:
         log.write_text(self.LINES)
         with open_log(log) as lines:
             assert next(lines) == '{"file": "src/main.rs", "line": 0}\n'
-
-
-def test_an_analyzer_numbers_its_calls_after_those_kept(tmp_path: Path) -> None:
-    """A resumed run keeps the stopped run's logs beside its own."""
-    assert calls_kept(None) == 0
-    assert calls_kept(tmp_path / "absent") == 0
-    for name in ("001", "002", "007", "notes"):
-        (tmp_path / name).mkdir()
-    assert calls_kept(tmp_path) == 7

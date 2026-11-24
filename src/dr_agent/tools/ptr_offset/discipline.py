@@ -103,8 +103,10 @@ class PtrOffsetTool(DisciplineTool):
         """Whether the agent's check script builds with debug info, as the gate does."""
 
     @override
-    def report(self, project: Path) -> InstrumentationReport:
-        return self.instrumentation.report(project)
+    def report(
+        self, project: Path, *, evidence: Path | None = None
+    ) -> InstrumentationReport:
+        return self.instrumentation.report(project, evidence=evidence)
 
     @override
     def scaffold_workspace(

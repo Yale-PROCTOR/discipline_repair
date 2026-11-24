@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 
 from dr_agent import runner as runner_mod
-from dr_agent.artifacts import RunArtifacts
 from dr_agent.command import run_command
 from dr_agent.config import RunConfig, layout
 from dr_agent.models import (
@@ -49,8 +48,7 @@ def test_active_tools_default(tmp_path: Path) -> None:
         rust_project=tmp_path / "in",
         output=tmp_path / "out",
     )
-    artifacts = RunArtifacts(tmp_path / "artifacts")
-    tools = active_tools_for(config, artifacts)
+    tools = active_tools_for(config)
     assert len(tools) == len(config.tools)
     assert {type(tool) for tool in tools} <= {PtrOffsetTool, AxmViolationTool}
 
@@ -61,8 +59,7 @@ def test_active_tools_both(tmp_path: Path) -> None:
         output=tmp_path / "out",
         tools=("ptr-offset", "axm-violation"),
     )
-    artifacts = RunArtifacts(tmp_path / "artifacts")
-    tools = active_tools_for(config, artifacts)
+    tools = active_tools_for(config)
     assert len(tools) == 2
     assert isinstance(tools[0], PtrOffsetTool)
     assert isinstance(tools[1], AxmViolationTool)
@@ -74,37 +71,9 @@ def test_active_tools_axm_only(tmp_path: Path) -> None:
         output=tmp_path / "out",
         tools=("axm-violation",),
     )
-    artifacts = RunArtifacts(tmp_path / "artifacts")
-    tools = active_tools_for(config, artifacts)
+    tools = active_tools_for(config)
     assert len(tools) == 1
     assert isinstance(tools[0], AxmViolationTool)
-
-
-@pytest.mark.parametrize(
-    "selected",
-    [("ptr-offset",), ("axm-violation",), ("ptr-offset", "axm-violation")],
-)
-def test_each_tool_keeps_its_instrumentation_under_its_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: tuple[str, ...]
-) -> None:
-    kept: dict[str, Path] = {}
-
-    def recorder(name: str) -> Any:
-        def build(*_args: Any, artifacts: Path, **_kwargs: Any) -> Any:
-            kept[name] = artifacts
-
-        return build
-
-    monkeypatch.setattr(runner_mod, "PtrOffsetAnalyzer", recorder("ptr-offset"))
-    monkeypatch.setattr(runner_mod, "AxmViolationAnalyzer", recorder("axm-violation"))
-    config = RunConfig(
-        rust_project=tmp_path / "in", output=tmp_path / "out", tools=selected
-    )
-    artifacts = RunArtifacts(tmp_path / "artifacts")
-
-    active_tools_for(config, artifacts)
-
-    assert kept == {name: artifacts.root / "instrument" / name for name in selected}
 
 
 @pytest.mark.parametrize("debuginfo", [True, False])
@@ -125,7 +94,7 @@ def test_the_debug_info_setting_reaches_analyzers_and_check_scripts(
         debuginfo=debuginfo,
     )
 
-    tools = active_tools_for(config, RunArtifacts(tmp_path / "artifacts"))
+    tools = active_tools_for(config)
 
     assert seen == [debuginfo, debuginfo]
     for tool in tools:
@@ -158,7 +127,7 @@ def test_each_tool_and_the_oracle_get_their_own_timeouts(
         axm_vector_timeout_s=32.0,
     )
 
-    active_tools_for(config, RunArtifacts(tmp_path / "artifacts"))
+    active_tools_for(config)
     oracle = runner_for(config)
 
     assert seen == {"ptr-offset": (21.0, 22.0), "axm-violation": (31.0, 32.0)}
@@ -183,9 +152,8 @@ def test_active_tools_unknown(tmp_path: Path) -> None:
         output=tmp_path / "out",
         tools=("unknown-tool",),  # type: ignore[arg-type]
     )
-    artifacts = RunArtifacts(tmp_path / "artifacts")
     with pytest.raises(ValueError, match="unknown discipline repair tool"):
-        active_tools_for(config, artifacts)
+        active_tools_for(config)
 
 
 def test_active_tools_with_replay(tmp_path: Path) -> None:
@@ -197,8 +165,7 @@ def test_active_tools_with_replay(tmp_path: Path) -> None:
         replay=(replay_file,),
         tools=("ptr-offset", "axm-violation"),
     )
-    artifacts = RunArtifacts(tmp_path / "artifacts")
-    tools = active_tools_for(config, artifacts)
+    tools = active_tools_for(config)
     assert len(tools) == 2
     assert isinstance(tools[0], PtrOffsetTool)
     assert isinstance(tools[1], AxmViolationTool)
@@ -225,7 +192,7 @@ def test_active_tools_replay_their_own_reports(tmp_path: Path) -> None:
         axm_replay=tuple(axm_files),
         tools=("ptr-offset", "axm-violation"),
     )
-    ptr, axm = active_tools_for(config, RunArtifacts(tmp_path / "artifacts"))
+    ptr, axm = active_tools_for(config)
     assert len(ptr.report(tmp_path / "in").occurrences) == 1
     assert len(axm.report(tmp_path / "in").occurrences) == 2
     assert axm.report(tmp_path / "in").is_clean

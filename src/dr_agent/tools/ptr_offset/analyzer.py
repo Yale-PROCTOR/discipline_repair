@@ -195,9 +195,7 @@ class PtrOffsetAnalyzer(Instrumentation):
         toolchain: str | None = None,
         timeout_s: float = 900.0,
         vector_timeout_s: float = 120.0,
-        artifacts: Path | None = None,
         debuginfo: bool = True,
-        calls: int = 0,
     ) -> None:
         self._root = root if root is not None else default_root()
         self._testinfra_root = (testinfra_root or default_testinfra_root()).resolve()
@@ -205,20 +203,20 @@ class PtrOffsetAnalyzer(Instrumentation):
         self._toolchain = toolchain
         self._timeout_s = timeout_s
         self._vector_timeout_s = vector_timeout_s
-        self._artifacts = artifacts
         self._debuginfo = debuginfo
         self._built: str | None = None
-        # Calls already kept in `artifacts`, by the run this one resumes.
-        self._calls = calls
 
     @override
     def report(
-        self, project: Path, *, compile_only: bool = False
+        self,
+        project: Path,
+        *,
+        compile_only: bool = False,
+        evidence: Path | None = None,
     ) -> InstrumentationReport:
         project_abs = project.resolve()
         toolchain = self._toolchain or detect_toolchain(project_abs)
         self._build_tool(toolchain=toolchain)
-        self._calls += 1
         target_dir = project_abs / "target" / "instrumented"
 
         # The runtime writes its log in the project's target/, as it does its build:
@@ -233,14 +231,14 @@ class PtrOffsetAnalyzer(Instrumentation):
                 project_abs, toolchain=toolchain, target_dir=target_dir
             )
             if not compile_res.ok:
-                self._keep(compile_res, log=log)
+                self._keep(compile_res, log=log, into=evidence)
                 raise InstrumentationError(
                     f"the instrumented compilation failed "
                     f"(exit {compile_res.exit_code}): {compile_res.output}"
                 )
 
             if compile_only:
-                self._keep(compile_res, log=log)
+                self._keep(compile_res, log=log, into=evidence)
                 logger.info("compile-only pass succeeded for %s", project)
                 return InstrumentationReport()
 
@@ -250,7 +248,7 @@ class PtrOffsetAnalyzer(Instrumentation):
                 toolchain=toolchain,
                 log=log,
             )
-            log = self._keep(exercise, log=log)
+            log = self._keep(exercise, log=log, into=evidence)
 
             if not exercise.ok:
                 raise InstrumentationError(
@@ -267,7 +265,7 @@ class PtrOffsetAnalyzer(Instrumentation):
             logger.info("%d site(s) reported for %s", len(report.occurrences), project)
             return report
         finally:
-            if self._artifacts is None:
+            if evidence is None:
                 log.unlink(missing_ok=True)
 
     def _compile(
@@ -334,15 +332,14 @@ class PtrOffsetAnalyzer(Instrumentation):
             env["CARGO_PROFILE_RELEASE_DEBUG"] = "true"
         return env
 
-    def _keep(self, exercise: CommandResult, *, log: Path) -> Path:
-        """Record the call's output, and move its log into the artifacts, compressed.
+    def _keep(self, exercise: CommandResult, *, log: Path, into: Path | None) -> Path:
+        """Record the call's output, and move its log into the evidence, compressed.
 
-        Returns where the log now is: in the artifacts (`keep_log`), or where it was
-        written when there are none.
+        `into` is the call's evidence directory.  Returns where the log now is: there
+        (`keep_log`), or where it was written when there is none.
         """
-        if self._artifacts is None:
+        if into is None:
             return log
-        into = self._artifacts / f"{self._calls:03d}"
         into.mkdir(parents=True, exist_ok=True)
         (into / "run.out").write_text(exercise.output, encoding="utf-8")
         kept = into / (LOG_NAME + KEPT_LOG_SUFFIX)

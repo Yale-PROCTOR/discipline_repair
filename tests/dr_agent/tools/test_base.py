@@ -22,8 +22,10 @@ class DummyTool(DisciplineTool):
     instructions = "Dummy instructions"
 
     @override
-    def report(self, project: Path) -> InstrumentationReport:
-        del project
+    def report(
+        self, project: Path, *, evidence: Path | None = None
+    ) -> InstrumentationReport:
+        del project, evidence
         return InstrumentationReport()
 
     @override
@@ -147,8 +149,10 @@ def test_instrumentation_subclasses() -> None:
         name = "simple"
 
         @override
-        def report(self, project: Path) -> InstrumentationReport:
-            del project
+        def report(
+            self, project: Path, *, evidence: Path | None = None
+        ) -> InstrumentationReport:
+            del project, evidence
             return InstrumentationReport()
 
     assert issubclass(SimpleInstrumentation, Instrumentation)
@@ -175,7 +179,9 @@ def test_a_tool_has_no_targets_or_guidance_of_its_own_by_default() -> None:
         instructions = ""
 
         @override
-        def report(self, project: Path) -> InstrumentationReport:
+        def report(
+            self, project: Path, *, evidence: Path | None = None
+        ) -> InstrumentationReport:
             return InstrumentationReport()
 
         @override

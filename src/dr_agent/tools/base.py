@@ -19,8 +19,14 @@ class Instrumentation(abc.ABC):
     name: str
 
     @abc.abstractmethod
-    def report(self, project: Path) -> InstrumentationReport:
-        """Run instrumentation over `project` and return what it observed."""
+    def report(
+        self, project: Path, *, evidence: Path | None = None
+    ) -> InstrumentationReport:
+        """Run instrumentation over `project` and return what it observed.
+
+        An analyzer keeps its raw output (logs, the run's output) in `evidence`,
+        the directory of the iteration the call is for; without one it keeps none.
+        """
 
 
 def normalise_path(value: Path | str) -> str:
@@ -201,8 +207,11 @@ class DisciplineTool(abc.ABC):
     """The class of the tool's sites, to read its recorded reports back as."""
 
     @abc.abstractmethod
-    def report(self, project: Path) -> InstrumentationReport:
-        """Run analysis over `project` and return what was observed."""
+    def report(
+        self, project: Path, *, evidence: Path | None = None
+    ) -> InstrumentationReport:
+        """Run analysis over `project` and return what was observed; its raw
+        output goes to `evidence`, as `Instrumentation.report` says."""
 
     @abc.abstractmethod
     def scaffold_workspace(
