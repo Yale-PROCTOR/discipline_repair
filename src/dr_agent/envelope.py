@@ -128,7 +128,12 @@ class ModelInfo(BaseModel):
 
 
 class UsageSummary(BaseModel):
-    """Aggregate LLM usage for one stage invocation."""
+    """Aggregate LLM usage for one stage invocation.
+
+    `input_tokens` is every prompt token, the cached ones included (written to the
+    cache as well as read from it); `cached_input_tokens` is those read from the
+    cache, a part of it.
+    """
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 

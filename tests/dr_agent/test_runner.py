@@ -226,6 +226,7 @@ def test_success_extracts_usage_telemetry(tmp_path: Path) -> None:
                         tool_calls_count=2,
                         input_tokens=1000,
                         cached_read_tokens=400,
+                        cached_write_tokens=300,
                         output_tokens=200,
                         reasoning_tokens=50,
                         cost_usd=0.015,
@@ -237,7 +238,8 @@ def test_success_extracts_usage_telemetry(tmp_path: Path) -> None:
     output = _success(config, result, stage_id="discipline_repair")
     assert output.usage is not None
     assert output.usage.calls == 5
-    assert output.usage.input_tokens == 1000
+    # Every prompt token, as the contract counts input: uncached, read, written.
+    assert output.usage.input_tokens == 1700
     assert output.usage.cached_input_tokens == 400
     assert output.usage.output_tokens == 200
     assert output.usage.reasoning_tokens == 50

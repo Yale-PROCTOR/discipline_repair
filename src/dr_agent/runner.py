@@ -222,7 +222,11 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
     usage = (
         UsageSummary(
             calls=cum.get("agent_steps_count") or cum.get("tool_calls_count", 0),
-            input_tokens=cum.get("input_tokens", 0),
+            # The contract counts every prompt token as input, the cached ones
+            # among them; the agents count the cached ones apart.
+            input_tokens=cum.get("input_tokens", 0)
+            + cum.get("cached_read_tokens", 0)
+            + cum.get("cached_write_tokens", 0),
             cached_input_tokens=cum.get("cached_read_tokens", 0),
             output_tokens=cum.get("output_tokens", 0),
             reasoning_tokens=cum.get("reasoning_tokens"),
