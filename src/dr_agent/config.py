@@ -74,6 +74,13 @@ class RunConfig(BaseModel):
     max_attempts_per_target: int = Field(default=2, ge=1)
     """Maximum consecutive failures tolerated on one target before it is abandoned."""
 
+    max_rounds: int = Field(default=2, ge=1)
+    """Rounds over the tools, in order.  The first runs every tool; each later one
+    runs again only the tools a repair accepted since their last pass may have
+    changed the sites of.  A tool still in that state when the rounds run out is
+    measured, not repaired, so every tool's final count is of the delivered code.
+    """
+
     agent_timeout_s: float = Field(default=900.0, gt=0)
     build_timeout_s: float = Field(default=600.0, gt=0)
 

@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from dr_agent import cargo
@@ -34,17 +35,19 @@ from dr_agent.prompts import (
 )
 from dr_agent.resume import (
     BASELINE_DIR,
+    BASELINE_FILE,
+    FINAL_FILE,
     TARGET_FILE,
     Ledger,
+    PassRecord,
     Resumed,
     ResumeError,
-    ToolState,
     pass_dir,
     resume,
 )
 from dr_agent.targets import build_targets, select_target
 from dr_agent.testrunner import TestRunner
-from dr_agent.tools.base import DisciplineTool, Occurrence
+from dr_agent.tools.base import DisciplineTool
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +65,6 @@ _BUILD_FAILED_TESTS = TestResult(
 
 INSTRUMENT_DIR = "instrument"
 """Where in a measurement's directory the analyzer keeps its raw output."""
-BASELINE_FILE = "baseline.json"
 RESUMED_SUFFIX = "-resumed"
 """On the directory of a resumed pass's first measurement, after the number of
 the attempt whose code it saw."""
@@ -110,35 +112,39 @@ def run_repair(
                     checkpoints_enabled=checkpoints_enabled,
                 )
 
-            all_iterations: list[IterationRecord] = []
-            all_unrepaired: list[str] = []
-            all_tools: list[ToolResult] = []
-            baseline_occurrences: list[Occurrence] = []
-            final_occurrences: list[Occurrence] = []
-
-            for position, tool in enumerate(tools, start=1):
-                logger.info("running discipline tool: %s", tool.name)
-                tool_result = _iterate(
-                    config,
-                    workspace,
-                    tool=tool,
-                    agent=agent,
-                    tests=tests,
-                    artifacts=artifacts,
-                    checkpoints_enabled=checkpoints_enabled,
-                    evidence=pass_dir(position, tool.name),
-                    state=resumed.state(tool.name, config.max_attempts_per_target),
-                )
-                all_iterations.extend(tool_result.iterations)
-                all_unrepaired.extend(tool_result.unrepaired)
-                all_tools.extend(tool_result.tools)
-                baseline_occurrences.extend(tool_result.baseline.occurrences)
-                final_occurrences.extend(tool_result.final.occurrences)
-
-            combined_baseline = InstrumentationReport(
-                occurrences=tuple(baseline_occurrences)
+            passes = _run_rounds(
+                config,
+                workspace,
+                tools=tools,
+                agent=agent,
+                tests=tests,
+                artifacts=artifacts,
+                checkpoints_enabled=checkpoints_enabled,
+                resumed=resumed,
             )
-            combined_final = InstrumentationReport(occurrences=tuple(final_occurrences))
+            # Each tool's first baseline, and the report of its last pass: no repair
+            # was accepted after it, so it is a count of the delivered code.
+            first = {p.slot: p.result for p in reversed(passes)}
+            last = {p.slot: p.result for p in passes}
+            combined_baseline = InstrumentationReport(
+                occurrences=tuple(
+                    site
+                    for slot in sorted(first)
+                    for site in first[slot].baseline.occurrences
+                )
+            )
+            combined_final = InstrumentationReport(
+                occurrences=tuple(
+                    site
+                    for slot in sorted(last)
+                    for site in last[slot].final.occurrences
+                )
+            )
+            unrepaired = {
+                title
+                for ledger in resumed.ledgers.values()
+                for title in ledger.abandoned.values()
+            }
 
             agent.teardown_workspace(workspace)
             project_ops.deliver(workspace, config.output)
@@ -147,9 +153,9 @@ def run_repair(
             return RunResult(
                 baseline=combined_baseline,
                 final=combined_final,
-                tools=tuple(all_tools),
-                iterations=tuple(all_iterations),
-                unrepaired=tuple(sorted(all_unrepaired)),
+                tools=tuple(p.result for p in passes),
+                iterations=tuple(record for p in passes for record in p.iterations),
+                unrepaired=tuple(sorted(unrepaired)),
                 resumed=resumed.summary() if config.resume else None,
             )
         finally:
@@ -164,6 +170,139 @@ def run_repair(
                 agent.teardown_workspace(workspace)
             if workspace.exists():
                 shutil.rmtree(workspace, ignore_errors=True)
+
+
+@dataclass(frozen=True)
+class _Pass:
+    """One pass of a tool, as the run's rounds see it."""
+
+    slot: int
+    """The tool's place in the run's list of tools."""
+    result: ToolResult
+    iterations: tuple[IterationRecord, ...] = ()
+    repairs: int = 0
+    """Accepted repairs: any changes the code every other tool last measured."""
+
+
+def _run_rounds(
+    config: RunConfig,
+    workspace: Path,
+    *,
+    tools: Sequence[DisciplineTool],
+    agent: AgentBinary,
+    tests: TestRunner,
+    artifacts: RunArtifacts | None,
+    checkpoints_enabled: bool,
+    resumed: Resumed,
+) -> list[_Pass]:
+    """Run the tools in rounds until no repair leaves another tool's count stale.
+
+    The first round runs every tool in order.  A repair a pass accepts changes the
+    code every other tool last measured: in each later round those tools run
+    again, in order, and their targets given up on stay given up on.  The rounds
+    end when every tool's last report is of the code as it is, or after
+    `max_rounds`; a tool still stale then is measured, not repaired.
+
+    A resumed run follows the same schedule: a pass the stopped run finished is
+    taken as it recorded it, and the one it was cut short in continues.
+    """
+    done: list[_Pass] = []
+    current: set[int] = set()
+    """The tools whose last report is of the code as it is."""
+
+    def run(slot: int, tool: DisciplineTool, *, repair: bool) -> None:
+        position = len(done) + 1
+        recorded = resumed.passes.get(position)
+        if recorded is not None and recorded.tool != tool.name:
+            raise ResumeError(
+                f"pass {position} of the stopped run is {recorded.tool}'s; "
+                f"run now, it would be {tool.name}'s"
+            )
+        ledger = resumed.ledger(tool.name, config.max_attempts_per_target)
+        if recorded is not None and recorded.final is not None:
+            finished = _Pass(
+                slot,
+                ToolResult(
+                    tool=tool.name,
+                    position=position,
+                    baseline=recorded.baseline or recorded.final,
+                    final=recorded.final,
+                    unrepaired=tuple(sorted(ledger.abandoned.values())),
+                    measured_only=not repair,
+                ),
+                repairs=recorded.repairs,
+            )
+        elif repair:
+            logger.info("pass %d: running discipline tool %s", position, tool.name)
+            finished = _iterate(
+                config,
+                workspace,
+                tool=tool,
+                agent=agent,
+                tests=tests,
+                artifacts=artifacts,
+                checkpoints_enabled=checkpoints_enabled,
+                slot=slot,
+                position=position,
+                ledger=ledger,
+                recorded=recorded,
+            )
+        else:
+            finished = _measure(
+                workspace, tool=tool, artifacts=artifacts, slot=slot, position=position
+            )
+        done.append(finished)
+        if finished.repairs:
+            current.clear()
+        current.add(slot)
+
+    for round_number in range(1, config.max_rounds + 1):
+        for slot, tool in enumerate(tools):
+            if round_number == 1 or slot not in current:
+                run(slot, tool, repair=True)
+        if len(current) == len(tools):
+            break
+    for slot, tool in enumerate(tools):
+        if slot not in current:
+            run(slot, tool, repair=False)
+    return done
+
+
+def _measure(
+    workspace: Path,
+    *,
+    tool: DisciplineTool,
+    artifacts: RunArtifacts | None,
+    slot: int,
+    position: int,
+) -> _Pass:
+    """A pass that only measures: the code changed after the tool's last pass,
+    and the run has no round left to repair it."""
+    evidence = pass_dir(position, tool.name)
+    report = tool.report(
+        workspace,
+        evidence=_evidence(artifacts, f"{evidence}/{BASELINE_DIR}/{INSTRUMENT_DIR}"),
+    )
+    if artifacts is not None:
+        artifacts.write_model(f"{evidence}/{BASELINE_DIR}/{BASELINE_FILE}", report)
+        artifacts.write_model(f"{evidence}/{FINAL_FILE}", report)
+    log = logger.warning if report.occurrences else logger.info
+    log(
+        "[%s] %d occurrence(s) on the delivered code, measured only: no round "
+        "left to repair it",
+        tool.name,
+        len(report.occurrences),
+    )
+    return _Pass(
+        slot,
+        ToolResult(
+            tool=tool.name,
+            position=position,
+            baseline=report,
+            final=report,
+            measured_only=True,
+        ),
+    )
 
 
 def _resume(
@@ -255,10 +394,16 @@ def _iterate(
     tests: TestRunner,
     artifacts: RunArtifacts | None,
     checkpoints_enabled: bool,
-    evidence: str,
-    state: ToolState | None = None,
-) -> RunResult:
-    """Run one pass of `tool`; its evidence goes to `evidence`, a `pass_dir`."""
+    slot: int,
+    position: int,
+    ledger: Ledger,
+    recorded: PassRecord | None = None,
+) -> _Pass:
+    """Run the `position`-th pass of the run, `tool`'s, with what the tool
+    remembers of its targets; `recorded` is the stopped run's part of it."""
+    evidence = pass_dir(position, tool.name)
+    prior = recorded.baseline if recorded is not None else None
+    attempts_before = recorded.attempts if recorded is not None else 0
     # Committed, so an agent's edit to the harness shows in the diff, and the
     # revert of a rejected attempt restores it.
     tool.scaffold_workspace(workspace)
@@ -279,15 +424,12 @@ def _iterate(
     )
 
     scope = tool.scope
-    if state is None:
-        state = ToolState(Ledger(config.max_attempts_per_target))
-    ledger = state.ledger
     # A resumed pass keeps the stopped run's baseline; what it measures now, on the
     # code the replayed repairs rebuilt, goes after the attempt that left it.
     measured = (
         f"{evidence}/{BASELINE_DIR}"
-        if state.baseline is None
-        else f"{evidence}/{state.attempts:02d}{RESUMED_SUFFIX}"
+        if prior is None
+        else f"{evidence}/{attempts_before:02d}{RESUMED_SUFFIX}"
     )
     current = tool.report(
         workspace,
@@ -295,7 +437,7 @@ def _iterate(
     )
     if artifacts is not None:
         artifacts.write_model(f"{measured}/{BASELINE_FILE}", current)
-    baseline = state.baseline or current
+    baseline = prior or current
     logger.info(
         "[%s] baseline: %d occurrence(s); targets by %s",
         tool.name,
@@ -328,7 +470,7 @@ def _iterate(
             )
             break
 
-        index = state.attempts + attempt_count
+        index = attempts_before + attempt_count
         attempt = ledger.attempt(target.label)
         logger.info(
             "[%s] iteration %d: %s (attempt %d)",
@@ -428,6 +570,7 @@ def _iterate(
         record = IterationRecord(
             index=index,
             tool=tool.name,
+            position=position,
             target=target,
             agent=agent_run,
             verdict=verdict,
@@ -483,20 +626,22 @@ def _iterate(
     if checkpoints_enabled:
         project_ops.checkpoint(workspace, f"dr-agent teardown {tool.name}")
 
-    unrepaired = tuple(sorted(ledger.abandoned.values()))
-    return RunResult(
-        baseline=baseline,
-        final=current,
-        tools=(
-            ToolResult(
-                tool=tool.name,
-                baseline=baseline,
-                final=current,
-                unrepaired=unrepaired,
-            ),
+    if artifacts is not None:
+        artifacts.write_model(f"{evidence}/{FINAL_FILE}", current)
+    accepted = sum(
+        1 for record in iterations if record.verdict and record.verdict.accepted
+    )
+    return _Pass(
+        slot,
+        ToolResult(
+            tool=tool.name,
+            position=position,
+            baseline=baseline,
+            final=current,
+            unrepaired=tuple(sorted(ledger.abandoned.values())),
         ),
         iterations=tuple(iterations),
-        unrepaired=unrepaired,
+        repairs=accepted + (recorded.repairs if recorded is not None else 0),
     )
 
 

@@ -29,6 +29,7 @@ from dr_agent.models import (
     InstrumentationReport,
     IterationTarget,
     ResumedRun,
+    RunResult,
     TargetScope,
     TestOutcome,
     TestResult,
@@ -255,21 +256,205 @@ class TestConvergence:
             agent=FakeAgentBinary(edits("// repaired\n")),
             tests=ScriptedTestRunner(PASSING),
         )
-        counts = {
-            tool.tool: (len(tool.baseline.occurrences), len(tool.final.occurrences))
+        # The axm repair changed the code ptr-offset measured: round 2 measures it
+        # again, finds nothing to repair, and the rounds end.
+        passes = [
+            (
+                tool.position,
+                tool.tool,
+                len(tool.baseline.occurrences),
+                len(tool.final.occurrences),
+            )
             for tool in result.tools
-        }
-        assert counts == {"ptr-offset": (1, 0), "axm-violation": (2, 1)}
+        ]
+        assert passes == [
+            (1, "ptr-offset", 1, 0),
+            (2, "axm-violation", 2, 1),
+            (3, "ptr-offset", 0, 0),
+        ]
         assert [tool.unrepaired for tool in result.tools] == [
             (),
             ("write at src/lib.rs:7:5",),
+            (),
         ]
         assert len(result.baseline.occurrences) == 3
+        assert len(result.final.occurrences) == 1
         assert [record.tool for record in result.iterations] == [
             "ptr-offset",
             "axm-violation",
             "axm-violation",
         ]
+
+
+def axm_sites(*lines: int) -> InstrumentationReport:
+    return InstrumentationReport(
+        occurrences=tuple(
+            TestCauseTargets.site(line, f"src/lib.rs:{line}:5") for line in lines
+        )
+    )
+
+
+def passes(result: RunResult) -> list[tuple[str, int, int, bool]]:
+    """Each pass as its directory names it, with its counts and whether it only
+    measured."""
+    return [
+        (
+            f"{tool.position:02d}-{tool.tool}",
+            len(tool.baseline.occurrences),
+            len(tool.final.occurrences),
+            tool.measured_only,
+        )
+        for tool in result.tools
+    ]
+
+
+@pytest.mark.usefixtures("passing_build")
+class TestRounds:
+    """A repair one tool accepts changes the code the others measured."""
+
+    def test_sites_a_later_repair_brings_back_are_repaired_in_the_next_round(
+        self, config: RunConfig
+    ) -> None:
+        result = run_repair(
+            config,
+            tools=[
+                PtrOffsetTool(
+                    ReplayInstrumentation([report(81), report(), report(90), report()])
+                ),
+                AxmViolationTool(ReplayInstrumentation([axm_sites(9), axm_sites()])),
+            ],
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert passes(result) == [
+            ("01-ptr-offset", 1, 0, False),
+            ("02-axm-violation", 1, 0, False),
+            ("03-ptr-offset", 1, 0, False),
+            # The ptr-offset repair changed the code axm measured.
+            ("04-axm-violation", 0, 0, False),
+        ]
+        assert [(r.position, r.index) for r in result.iterations] == [
+            (1, 1),
+            (2, 1),
+            (3, 1),
+        ]
+        assert result.repaired_all
+
+    def test_a_tool_still_stale_when_the_rounds_run_out_is_only_measured(
+        self, config: RunConfig
+    ) -> None:
+        """Its count is still of the delivered code, and says it was not repaired."""
+        ptr = ReplayInstrumentation(
+            [report(81), report(), report(90), report(), report(70)]
+        )
+        axm = ReplayInstrumentation(
+            [axm_sites(9), axm_sites(), axm_sites(7), axm_sites()]
+        )
+        result = run_repair(
+            config,
+            tools=[PtrOffsetTool(ptr), AxmViolationTool(axm)],
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert passes(result) == [
+            ("01-ptr-offset", 1, 0, False),
+            ("02-axm-violation", 1, 0, False),
+            ("03-ptr-offset", 1, 0, False),
+            ("04-axm-violation", 1, 0, False),
+            ("05-ptr-offset", 1, 1, True),
+        ]
+        assert ptr.calls == 5
+        assert result.final == report(70)
+        assert not result.repaired_all
+
+    def test_one_round_measures_the_tools_a_later_repair_changed(
+        self, config: RunConfig
+    ) -> None:
+        result = run_repair(
+            config.model_copy(update={"max_rounds": 1}),
+            tools=[
+                PtrOffsetTool(
+                    ReplayInstrumentation([report(81), report(), report(90)])
+                ),
+                AxmViolationTool(ReplayInstrumentation([axm_sites(9), axm_sites()])),
+            ],
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert passes(result) == [
+            ("01-ptr-offset", 1, 0, False),
+            ("02-axm-violation", 1, 0, False),
+            ("03-ptr-offset", 1, 1, True),
+        ]
+
+    def test_the_rounds_end_once_no_repair_changes_another_tools_code(
+        self, config: RunConfig
+    ) -> None:
+        """A rejected attempt is rolled back: the code the others measured stays."""
+        result = run_repair(
+            config.model_copy(update={"max_attempts_per_target": 1, "max_rounds": 5}),
+            tools=[
+                PtrOffsetTool(ReplayInstrumentation([report(81)])),
+                AxmViolationTool(ReplayInstrumentation([axm_sites()])),
+            ],
+            agent=FakeAgentBinary(edits("// no progress\n")),
+            tests=ScriptedTestRunner(PASSING),
+        )
+        assert passes(result) == [
+            ("01-ptr-offset", 1, 1, False),
+            ("02-axm-violation", 0, 0, False),
+        ]
+
+    def test_a_run_stopped_in_a_later_round_resumes_there(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        effects = iter(
+            [
+                edits("// ptr repair\n"),
+                edits("// axm repair\n"),
+                lambda workspace: (_ for _ in ()).throw(RuntimeError("stopped")),
+            ]
+        )
+        with pytest.raises(RuntimeError, match="stopped"):
+            run_repair(
+                config,
+                tools=[
+                    PtrOffsetTool(
+                        ReplayInstrumentation([report(81), report(), report(90)])
+                    ),
+                    AxmViolationTool(
+                        ReplayInstrumentation([axm_sites(9), axm_sites()])
+                    ),
+                ],
+                agent=FakeAgentBinary(lambda workspace: next(effects)(workspace)),
+                tests=ScriptedTestRunner(PASSING),
+                artifacts=artifacts,
+            )
+
+        ptr = ReplayInstrumentation([report(90), report()])
+        axm = ReplayInstrumentation([axm_sites()])
+        result = run_repair(
+            config.model_copy(update={"resume": True}),
+            tools=[PtrOffsetTool(ptr), AxmViolationTool(axm)],
+            agent=FakeAgentBinary(edits("// second ptr repair\n")),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        # The finished passes are taken as recorded; the third continues.
+        assert passes(result) == [
+            ("01-ptr-offset", 1, 0, False),
+            ("02-axm-violation", 1, 0, False),
+            ("03-ptr-offset", 1, 0, False),
+            ("04-axm-violation", 0, 0, False),
+        ]
+        assert (ptr.calls, axm.calls) == (2, 1)
+        kept = artifacts.root / "iterations" / "03-ptr-offset"
+        assert (kept / "01-interrupted").is_dir()
+        assert (kept / "00-resumed" / "baseline.json").exists()
+        assert [(r.position, r.index) for r in result.iterations] == [(3, 1)]
+        assert result.resumed is not None and result.resumed.repairs == 2
+        assert result.repaired_all
 
 
 @pytest.mark.usefixtures("passing_build")
@@ -1073,7 +1258,10 @@ class TestEvidence:
             artifacts=artifacts,
         )
         kept = artifacts.root / "iterations" / "01-ptr-offset"
-        assert [path.name for path in kept.iterdir()] == ["baseline"]
+        assert sorted(path.name for path in kept.iterdir()) == [
+            "baseline",
+            "final.json",
+        ]
         assert (kept / "baseline" / "baseline.json").exists()
 
     def test_each_tool_has_a_baseline_to_replay(
@@ -1102,8 +1290,13 @@ class TestEvidence:
         ) == [
             "01-ptr-offset/01",
             "01-ptr-offset/baseline",
+            "01-ptr-offset/final.json",
             "02-axm-violation/01",
             "02-axm-violation/baseline",
+            "02-axm-violation/final.json",
+            # The axm repair changed what ptr-offset measured: round 2.
+            "03-ptr-offset/baseline",
+            "03-ptr-offset/final.json",
         ]
         assert not (artifacts.root / "baseline.json").exists()
         ptr = ReplayInstrumentation.from_files(

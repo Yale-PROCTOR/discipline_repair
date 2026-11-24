@@ -145,6 +145,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="maximum repair attempts per target before abandonment",
     )
     parser.add_argument(
+        "--max-rounds",
+        type=int,
+        default=RunConfig.model_fields["max_rounds"].default,
+        help=(
+            "rounds over the tools: after the first, a tool runs again only when a "
+            "later repair may have changed its sites; when they run out, such a "
+            "tool is measured, not repaired"
+        ),
+    )
+    parser.add_argument(
         "--no-debuginfo",
         dest="debuginfo",
         action="store_false",
@@ -266,6 +276,7 @@ def build_cli_config(args: argparse.Namespace) -> RunConfig:
         ptr_offset_group_by=args.ptr_offset_group_by,
         axm_group_by=args.axm_group_by,
         max_attempts_per_target=args.max_attempts_per_target,
+        max_rounds=args.max_rounds,
         replay=tuple(args.replay or ()),
         ptr_offset_replay=tuple(args.ptr_offset_replay or ()),
         axm_replay=tuple(args.axm_replay or ()),

@@ -122,8 +122,12 @@ class TestRunResultMetrics:
                 agent_steps_count=3,
             ),
         )
-        it1 = IterationRecord(index=1, tool="ptr-offset", target=target, agent=agent1)
-        it2 = IterationRecord(index=2, tool="ptr-offset", target=target, agent=agent2)
+        it1 = IterationRecord(
+            index=1, tool="ptr-offset", position=1, target=target, agent=agent1
+        )
+        it2 = IterationRecord(
+            index=2, tool="ptr-offset", position=1, target=target, agent=agent2
+        )
         res = RunResult(
             baseline=InstrumentationReport(),
             final=InstrumentationReport(),

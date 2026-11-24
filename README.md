@@ -79,6 +79,10 @@ uv run dr-agent --rust-project <project> --run-dir <directory> --agent opencode
 # Select specific discipline tools to run in sequence
 uv run dr-agent --rust-project <project> --run-dir <directory> --tools ptr-offset axm-violation
 
+# Rounds over the tools (default 2): a repair one tool accepts can bring back another
+# tool's sites, so later rounds run again the tools whose code a repair changed
+uv run dr-agent --rust-project <project> --run-dir <directory> --max-rounds 3
+
 # What one repair attempt covers, per tool: file, function or cause
 # (defaults: --ptr-offset-group-by file, --axm-group-by cause)
 uv run dr-agent --rust-project <project> --run-dir <directory> --axm-group-by function
@@ -155,7 +159,13 @@ It repairs **one project per invocation**. Batch corpus iteration belongs to out
    Agent self-reports are never consulted; only independent verification decides the verdict.
 6. **Checkpoint or Rollback**: Accept and Git-checkpoint on clean verification, or roll back
    to the prior state on rejection. Repeat per target until resolved or budget is exhausted.
-7. **Delivery**: Deliver the final verified project to the output destination.
+7. **Rounds**: A repair one tool accepts changes the code the other tools measured, and can
+   bring their sites back. After the first round over the tools, each later round runs again,
+   in order, the tools a repair accepted since their last pass may have affected; targets a
+   tool gave up on stay given up on. The rounds end when no repair changes another tool's
+   code, or after `--max-rounds` (default 2). A tool still affected then is measured, not
+   repaired, so every tool's final count is of the delivered code.
+8. **Delivery**: Deliver the final verified project to the output destination.
 
 ## Output Layout
 
@@ -169,12 +179,13 @@ The only outputs are the exit code and the corresponding artifacts of the format
       stage_output.json  status, metrics, error
       dr-agent.log       complete redirected output stream
       config.json        run configuration used
-      report.json        full final outcome, each tool's baseline and final report
+      report.json        full final outcome, each pass's baseline and final report
       accepted.diff      only for a run that did not finish: the repairs it accepted
       iterations/
         01-ptr-offset/   one per pass of a tool, numbered in the order they ran
-          baseline/      the tool's first report (baseline.json), and the
+          baseline/      the report the pass started from (baseline.json), and the
                          analyzer's raw output it was read from (instrument/)
+          final.json     the report the pass ended with
           01/            one per attempt, numbered within the pass:
                            target.json, prompt.md, sites.json,
                            previous/ (on a retry: the rejected attempt),
@@ -184,8 +195,11 @@ The only outputs are the exit code and the corresponding artifacts of the format
                            after.json and instrument/ (when it built)
           02/
         02-axm-violation/
-          baseline/
-          01/
+          baseline/, 01/, …, final.json
+        03-ptr-offset/   a later round: the axm repairs changed ptr-offset's code
+          baseline/, final.json
+                         (and its attempts, if it found sites to repair; a pass
+                         that only measured, as the rounds ran out, has none)
   work/                staging copies; scratch, not output
 ```
 
@@ -194,7 +208,9 @@ project was changed. A missing `attempt.diff` indicates the agent made no change
 attempt that did not build has no `after.json` and no `instrument/`: nothing was
 re-analysed. Checkpoints preserve the project's Git history across repairs.
 
-A resumed run (`--resume`) continues each pass's numbering. An attempt a stop cut short
+A resumed run (`--resume`) follows the same schedule: a pass the stopped run finished
+(its `final.json` is there) is taken as recorded, and the one it was cut short in
+continues its numbering. An attempt a stop cut short
 is kept as `NN-interrupted/` and attempted again. The resumed run's first report goes to
 `NN-resumed/`, after the attempt whose code it measured, and the pass keeps its original
 `baseline/`. A run recorded before attempts were kept by pass cannot be resumed and has

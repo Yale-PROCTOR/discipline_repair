@@ -212,6 +212,7 @@ def test_success_extracts_usage_telemetry(tmp_path: Path) -> None:
             IterationRecord(
                 index=1,
                 tool="ptr-offset",
+                position=1,
                 target=RepairTarget(
                     file=Path("src/lib.rs"),
                     function=None,
@@ -256,6 +257,7 @@ def test_success_extracts_tool_calls_fallback_for_calls(tmp_path: Path) -> None:
             IterationRecord(
                 index=1,
                 tool="ptr-offset",
+                position=1,
                 target=RepairTarget(
                     file=Path("src/lib.rs"),
                     function=None,
@@ -292,6 +294,7 @@ def test_success_surfaces_tests_warnings(tmp_path: Path) -> None:
             IterationRecord(
                 index=1,
                 tool="ptr-offset",
+                position=1,
                 target=RepairTarget(
                     file=Path("src/lib.rs"),
                     function=None,
@@ -486,9 +489,12 @@ def _two_tools() -> RunResult:
         final=_sites(1),
         unrepaired=("src/lib.rs::<file>",),
         tools=(
-            ToolResult(tool="ptr-offset", baseline=_sites(2), final=_sites(0)),
+            ToolResult(
+                tool="ptr-offset", position=1, baseline=_sites(2), final=_sites(0)
+            ),
             ToolResult(
                 tool="axm-violation",
+                position=2,
                 baseline=_sites(3),
                 final=_sites(1),
                 unrepaired=("src/lib.rs::<file>",),
@@ -498,6 +504,7 @@ def _two_tools() -> RunResult:
             IterationRecord(
                 index=1,
                 tool="ptr-offset",
+                position=1,
                 target=target,
                 verdict=GateVerdict(
                     decision=GateDecision.ACCEPT,
@@ -506,8 +513,9 @@ def _two_tools() -> RunResult:
                 ),
             ),
             IterationRecord(
-                index=2,
+                index=1,
                 tool="axm-violation",
+                position=2,
                 target=target,
                 verdict=GateVerdict(
                     decision=GateDecision.REJECT,
@@ -537,17 +545,17 @@ def test_the_report_has_a_block_per_tool(caplog: pytest.LogCaptureFixture) -> No
     with caplog.at_level("INFO", logger="dr_agent.runner"):
         _report(_two_tools())
     assert (
-        "[ptr-offset]\n"
+        "[01-ptr-offset]\n"
         "baseline occurrences: 2\n"
         "remaining occurrences: 0\n"
         "iterations: 1\n"
         "  1. src/lib.rs::<file>: accepted\n"
         "\n"
-        "[axm-violation]\n"
+        "[02-axm-violation]\n"
         "baseline occurrences: 3\n"
         "remaining occurrences: 1\n"
         "iterations: 1\n"
-        "  2. src/lib.rs::<file>: rejected: build failed (exit 1)\n"
+        "  1. src/lib.rs::<file>: rejected: build failed (exit 1)\n"
         "unrepaired targets: src/lib.rs::<file>\n"
     ) in caplog.text
 
@@ -595,3 +603,56 @@ def test_an_unmeasured_cache_count_is_left_out(
             )
         )
     assert "tokens: total=1300 (in=1000, cache read=100, out=200)\n" in caplog.text
+
+
+def _three_passes() -> RunResult:
+    """ptr-offset repaired, axm repaired and so changed ptr-offset's code; the
+    rounds ran out, so ptr-offset was measured again, not repaired."""
+    return RunResult(
+        baseline=_sites(5),
+        final=_sites(1),
+        tools=(
+            ToolResult(
+                tool="ptr-offset", position=1, baseline=_sites(2), final=_sites(0)
+            ),
+            ToolResult(
+                tool="axm-violation", position=2, baseline=_sites(3), final=_sites(0)
+            ),
+            ToolResult(
+                tool="ptr-offset",
+                position=3,
+                baseline=_sites(1),
+                final=_sites(1),
+                measured_only=True,
+            ),
+        ),
+    )
+
+
+def test_a_tools_counts_are_its_first_baseline_and_its_last_pass(
+    tmp_path: Path,
+) -> None:
+    config = RunConfig(
+        rust_project=tmp_path / "in", output=tmp_path / "out", agent="fake"
+    )
+    output = _success(config, _three_passes(), stage_id="discipline_repair")
+    assert output.metrics["occurrences_by_tool"] == {
+        "ptr-offset": {"baseline": 2, "remaining": 1},
+        "axm-violation": {"baseline": 3, "remaining": 0},
+    }
+    assert output.metrics["passes"] == 3
+    assert output.config_used["max_rounds"] == 2
+
+
+def test_the_report_says_a_pass_only_measured(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("INFO", logger="dr_agent.runner"):
+        _report(_three_passes())
+    assert (
+        "[03-ptr-offset]\n"
+        "measured only: no round left to repair it\n"
+        "baseline occurrences: 1\n"
+        "remaining occurrences: 1\n"
+        "iterations: 0\n"
+    ) in caplog.text

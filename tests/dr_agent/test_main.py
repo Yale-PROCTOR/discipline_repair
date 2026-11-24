@@ -432,3 +432,29 @@ def test_the_cli_sets_a_replay_as_the_stage_does(tmp_path: Path, field: str) -> 
 
     assert getattr(build_cli_config(args), field) == tuple(reports)
     assert getattr(build_stage_config(stage_input), field) == tuple(reports)
+
+
+def test_the_cli_sets_the_rounds_as_the_stage_does(tmp_path: Path) -> None:
+    from dr_agent.config import RunConfig
+    from dr_agent.envelope import StageInput
+    from dr_agent.main import build_cli_config, build_parser
+    from dr_agent.stage import build_stage_config
+
+    base = ["--rust-project", str(tmp_path / "in"), "--run-dir", str(tmp_path / "run")]
+    stage_input = StageInput.model_validate(
+        {
+            "schema_version": 1,
+            "run_id": "r",
+            "stage_id": "discipline_repair",
+            "stage_index": 2,
+            "inputs": {"rust_project": str(tmp_path / "in")},
+            "outputs": {"rust_project": str(tmp_path / "out")},
+            "config": {"max_rounds": 3},
+            "framework": {},
+        }
+    )
+    default = build_cli_config(build_parser().parse_args(base)).max_rounds
+    assert default == RunConfig.model_fields["max_rounds"].default == 2
+    args = build_parser().parse_args([*base, "--max-rounds", "3"])
+    assert build_cli_config(args).max_rounds == 3
+    assert build_stage_config(stage_input).max_rounds == 3

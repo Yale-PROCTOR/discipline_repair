@@ -32,9 +32,13 @@ from dr_agent.tools.base import DisciplineTool
 logger = logging.getLogger(__name__)
 
 ITERATIONS_DIR = "iterations"
-"""Holds one directory per pass of a tool, `pass_dir`; in each, the tool's
-baseline and its attempts, numbered from 01."""
+"""Holds one directory per pass of a tool, `pass_dir`; in each, the report the
+pass started from, its attempts, numbered from 01, and the report it ended with."""
 BASELINE_DIR = "baseline"
+"""In a pass's directory: the report it started from, and its raw output."""
+BASELINE_FILE = "baseline.json"
+FINAL_FILE = "final.json"
+"""In a pass's directory: the report it ended with, written once it finished."""
 TARGET_FILE = "target.json"
 """Which target an iteration attempted, in its directory of the artifacts."""
 PATCH_FILE = "attempt.diff"
@@ -92,14 +96,20 @@ class Ledger:
 
 
 @dataclass
-class ToolState:
-    """Where one tool's part of the stopped run had got to."""
+class PassRecord:
+    """One pass of the stopped run, as far as it got."""
 
-    ledger: Ledger
+    position: int
+    tool: str
     baseline: InstrumentationReport | None = None
-    """The report its first iteration started from: the run's own baseline."""
+    """The report the pass started from."""
     attempts: int = 0
     """Its attempts with a verdict; its numbering continues after them."""
+    repairs: int = 0
+    """The accepted ones among them."""
+    final: InstrumentationReport | None = None
+    """The report it ended with: recorded once the pass finished, so only the
+    pass a stop cut short has none."""
 
 
 @dataclass
@@ -107,13 +117,16 @@ class Resumed:
     """The stopped run, rebuilt."""
 
     iterations: int = 0
-    """Its iterations with a verdict; numbering continues after them."""
+    """Its iterations with a verdict."""
     repairs: int = 0
     """The accepted ones among them, replayed onto the workspace."""
     interrupted: list[str] = field(default_factory=list)
     """Where the iterations a stop cut short were set aside, under `iterations/`,
     as `<pass>/<attempt>-interrupted`."""
-    tools: dict[str, ToolState] = field(default_factory=dict)
+    ledgers: dict[str, Ledger] = field(default_factory=dict)
+    """What each tool remembered of its targets, across its passes."""
+    passes: dict[int, PassRecord] = field(default_factory=dict)
+    """Its passes, by position."""
 
     def summary(self) -> ResumedRun:
         return ResumedRun(
@@ -122,8 +135,8 @@ class Resumed:
             interrupted=tuple(self.interrupted),
         )
 
-    def state(self, tool: str, max_attempts: int) -> ToolState:
-        return self.tools.setdefault(tool, ToolState(Ledger(max_attempts)))
+    def ledger(self, tool: str, max_attempts: int) -> Ledger:
+        return self.ledgers.setdefault(tool, Ledger(max_attempts))
 
 
 def resume(
@@ -138,17 +151,25 @@ def resume(
 
     `workspace` holds the input at its baseline checkpoint.  Each accepted attempt
     is applied and checkpointed with `repair_message` and its title, as the run
-    did; an iteration cut short is set aside, and is attempted again.  `tools` are
-    those run now, in their order: the stopped run's passes must be theirs.
+    did; an iteration cut short is set aside, and is attempted again.  The run's
+    loop checks that each pass is the one it schedules at that position.
     """
     resumed = Resumed()
-    for tool, directory in _passes(artifacts, tools):
-        state = resumed.state(tool.name, max_attempts)
+    for position, tool, directory in _passes(artifacts, tools):
+        record = PassRecord(position=position, tool=tool.name)
+        resumed.passes[position] = record
+        ledger = resumed.ledger(tool.name, max_attempts)
+        baseline = directory / BASELINE_DIR / BASELINE_FILE
+        if baseline.exists():
+            record.baseline = _report(baseline, tool)
         for attempt in _attempts(directory):
             if not (attempt / VERDICT_FILE).exists():
                 resumed.interrupted.append(_set_aside(attempt))
                 continue
-            _replay(workspace, attempt, tool, state, resumed, repair_message)
+            _replay(workspace, attempt, tool, ledger, record, resumed, repair_message)
+        final = directory / FINAL_FILE
+        if final.exists():
+            record.final = _report(final, tool)
     return resumed
 
 
@@ -156,7 +177,8 @@ def _replay(
     workspace: Path,
     directory: Path,
     tool: DisciplineTool,
-    state: ToolState,
+    ledger: Ledger,
+    record: PassRecord,
     resumed: Resumed,
     repair_message: str,
 ) -> None:
@@ -164,27 +186,28 @@ def _replay(
     the rejection otherwise."""
     verdict = GateVerdict.model_validate_json((directory / VERDICT_FILE).read_text())
     before = _report(directory / "before.json", tool)
-    if state.baseline is None:
-        state.baseline = before
-    target = _target_of(directory, state.ledger)
+    if record.baseline is None:
+        record.baseline = before
+    target = _target_of(directory, ledger)
     patch_file = directory / PATCH_FILE
     patch = patch_file.read_text() if patch_file.exists() else ""
     resumed.iterations += 1
-    state.attempts += 1
+    record.attempts += 1
 
     if verdict.accepted:
         if patch and not project_ops.apply(workspace, patch_file):
             raise ResumeError(f"{patch_file} does not apply to the workspace")
         project_ops.checkpoint(workspace, f"{repair_message}{target.title}")
-        state.ledger.accept(target.label)
+        ledger.accept(target.label)
         resumed.repairs += 1
+        record.repairs += 1
         return
 
     after = directory / "after.json"
-    state.ledger.reject(
+    ledger.reject(
         target.label,
         target.title,
-        state.ledger.attempt(target.label),
+        ledger.attempt(target.label),
         PreviousAttempt(
             verdict=verdict,
             patch=patch,
@@ -196,7 +219,7 @@ def _replay(
 
 def _passes(
     artifacts: RunArtifacts, tools: Sequence[DisciplineTool]
-) -> list[tuple[DisciplineTool, Path]]:
+) -> list[tuple[int, DisciplineTool, Path]]:
     """The stopped run's passes in the order it made them, each with its tool."""
     root = artifacts.root / ITERATIONS_DIR
     if not root.is_dir():
@@ -206,19 +229,18 @@ def _passes(
             f"{root} holds its iterations side by side, as dr-agent did before it "
             "kept them by pass; run it again from the start"
         )
-    passes: list[tuple[DisciplineTool, Path]] = []
+    by_name = {tool.name: tool for tool in tools}
+    passes: list[tuple[int, DisciplineTool, Path]] = []
     for directory in sorted(root.iterdir(), key=_position):
         match = _PASS.fullmatch(directory.name)
         if match is None or not directory.is_dir():
             continue
-        position, name = int(match["position"]), match["tool"]
-        if not 1 <= position <= len(tools) or tools[position - 1].name != name:
-            run_now = ", ".join(tool.name for tool in tools)
+        if match["tool"] not in by_name:
             raise ResumeError(
-                f"{directory.name} is a pass of {name}, not of the tools run now, "
-                f"in order: {run_now}"
+                f"{directory.name} is a pass of {match['tool']}, not of the tools "
+                f"run now: {', '.join(by_name)}"
             )
-        passes.append((tools[position - 1], directory))
+        passes.append((int(match["position"]), by_name[match["tool"]], directory))
     return passes
 
 

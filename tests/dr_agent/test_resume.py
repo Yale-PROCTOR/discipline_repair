@@ -76,9 +76,13 @@ def test_a_pass_continues_its_numbering_and_remembers_its_rejections(
     artifacts.write_model(f"{PASS}/baseline/baseline.json", InstrumentationReport())
     _iteration(artifacts, f"{PASS}/01", GateDecision.REJECT)
     resumed = _resume(workspace, artifacts)
-    state = resumed.tools["axm-violation"]
-    assert state.ledger.failures == {TARGET.label: 1}
-    assert state.attempts == 1
+    assert resumed.ledgers["axm-violation"].failures == {TARGET.label: 1}
+    recorded = resumed.passes[1]
+    assert (recorded.tool, recorded.attempts, recorded.final) == (
+        "axm-violation",
+        1,
+        None,
+    )
     assert resumed.iterations == 1
     assert resumed.repairs == 0
 

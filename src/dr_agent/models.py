@@ -290,8 +290,11 @@ class IterationRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     index: int
+    """Its number within its pass."""
     tool: str
     """The discipline tool whose target this was."""
+    position: int
+    """The pass it was part of, by its position in the run."""
     target: RepairTarget
     agent: AgentRun | None = None
     verdict: GateVerdict | None = None
@@ -312,19 +315,24 @@ class ResumedRun(BaseModel):
 
 
 class ToolResult(BaseModel):
-    """What one discipline tool found and left behind.
+    """What one pass of a discipline tool found and left behind.
 
-    Each tool measures the tree as the tools before it left it, so its baseline
+    Each pass measures the tree as the passes before it left it, so its baseline
     is taken when it starts, not on the input.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     tool: str
+    position: int
+    """The pass's position in the run, as its evidence directory is numbered."""
     baseline: InstrumentationReport
     final: InstrumentationReport
     unrepaired: tuple[str, ...] = ()
-    """Labels of this tool's targets we gave up on."""
+    """Labels of this tool's targets given up on, by the end of the pass."""
+    measured_only: bool = False
+    """The run had no round left to repair what a later repair changed: the pass
+    only measured the tree, so its count is still that of the delivered code."""
 
 
 class RunResult(BaseModel):
@@ -333,11 +341,11 @@ class RunResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     baseline: InstrumentationReport
-    """Every tool's baseline together; `tools` keeps them apart."""
+    """Each tool's first baseline, together; `tools` keeps them apart."""
     final: InstrumentationReport
-    """Every tool's final report together; `tools` keeps them apart."""
+    """Each tool's last report, together: all measured on the delivered code."""
     tools: tuple[ToolResult, ...] = ()
-    """Each tool's own baseline and final report, in the order they ran."""
+    """Each pass's own baseline and final report, in the order they ran."""
     iterations: tuple[IterationRecord, ...] = ()
     unrepaired: tuple[str, ...] = ()
     """Labels of targets we gave up on within the iteration budget."""

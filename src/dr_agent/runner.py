@@ -255,6 +255,7 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
             "agent": config.agent,
             "model": config.model,
             "max_attempts_per_target": config.max_attempts_per_target,
+            "max_rounds": config.max_rounds,
             "resume": config.resume,
         },
         models=_models(config),
@@ -262,13 +263,8 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
         metrics={
             "baseline_occurrences": len(result.baseline.occurrences),
             "remaining_occurrences": len(result.final.occurrences),
-            "occurrences_by_tool": {
-                tool.tool: {
-                    "baseline": len(tool.baseline.occurrences),
-                    "remaining": len(tool.final.occurrences),
-                }
-                for tool in result.tools
-            },
+            "occurrences_by_tool": _occurrences_by_tool(result),
+            "passes": len(result.tools),
             "iterations": len(result.iterations),
             "resumed_iterations": result.resumed.iterations if result.resumed else 0,
             "repaired_all": result.repaired_all,
@@ -291,12 +287,24 @@ def _metadata(config: RunConfig) -> dict[str, Any]:
     return {"agent": config.agent}
 
 
+def _occurrences_by_tool(result: RunResult) -> dict[str, dict[str, int]]:
+    """Per tool, the baseline of its first pass and the count of its last: no
+    repair was accepted after that, so it is the delivered code's."""
+    counts: dict[str, dict[str, int]] = {}
+    for tool in result.tools:
+        counts.setdefault(tool.tool, {"baseline": len(tool.baseline.occurrences)})
+        counts[tool.tool]["remaining"] = len(tool.final.occurrences)
+    return counts
+
+
 def _report(result: RunResult) -> None:
     lines = ""
 
     for tool in result.tools:
-        records = [it for it in result.iterations if it.tool == tool.tool]
-        lines += f"[{tool.tool}]\n"
+        records = [it for it in result.iterations if it.position == tool.position]
+        lines += f"[{tool.position:02d}-{tool.tool}]\n"
+        if tool.measured_only:
+            lines += "measured only: no round left to repair it\n"
         lines += f"baseline occurrences: {len(tool.baseline.occurrences)}\n"
         lines += f"remaining occurrences: {len(tool.final.occurrences)}\n"
         lines += f"iterations: {len(records)}\n"
