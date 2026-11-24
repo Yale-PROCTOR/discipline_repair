@@ -1067,8 +1067,42 @@ class TestEvidence:
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
         )
-        assert (artifacts.root / "baseline.json").exists()
+        assert (artifacts.root / "baseline" / "ptr-offset.json").exists()
         assert not (artifacts.root / "iterations").exists()
+
+    def test_each_tool_has_a_baseline_to_replay(
+        self, config: RunConfig, tmp_path: Path
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+        axm_before = InstrumentationReport(
+            occurrences=(TestCauseTargets.site(1, "src/lib.rs:9:5"),)
+        )
+        run_repair(
+            config,
+            tools=[
+                PtrOffsetTool(ReplayInstrumentation([report(81, 141), report()])),
+                AxmViolationTool(
+                    ReplayInstrumentation([axm_before, InstrumentationReport()])
+                ),
+            ],
+            agent=FakeAgentBinary(edits("// repaired\n")),
+            tests=ScriptedTestRunner(PASSING),
+            artifacts=artifacts,
+        )
+        baselines = artifacts.root / "baseline"
+        assert sorted(path.name for path in baselines.iterdir()) == [
+            "axm-violation.json",
+            "ptr-offset.json",
+        ]
+        assert not (artifacts.root / "baseline.json").exists()
+        ptr = ReplayInstrumentation.from_files(
+            [baselines / "ptr-offset.json"], PtrOffsetOccurrence
+        )
+        axm = ReplayInstrumentation.from_files(
+            [baselines / "axm-violation.json"], AxmViolationOccurrence
+        )
+        assert ptr.report(tmp_path).keys() == report(81, 141).keys()
+        assert axm.report(tmp_path).keys() == axm_before.keys()
 
 
 @pytest.mark.usefixtures("passing_build")

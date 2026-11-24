@@ -58,6 +58,10 @@ _BUILD_FAILED_TESTS = TestResult(
 )
 
 
+BASELINE_DIR = "baseline"
+"""Where each tool's baseline report goes in the evidence, as `<tool>.json`."""
+
+
 def run_repair(
     config: RunConfig,
     *,
@@ -131,7 +135,11 @@ def run_repair(
             combined_final = InstrumentationReport(occurrences=tuple(final_occurrences))
 
             if artifacts is not None:
-                artifacts.write_model("baseline.json", combined_baseline)
+                # One report per tool, each replayable as that tool's own.
+                for result in all_tools:
+                    artifacts.write_model(
+                        f"{BASELINE_DIR}/{result.tool}.json", result.baseline
+                    )
 
             agent.teardown_workspace(workspace)
             project_ops.deliver(workspace, config.output)
