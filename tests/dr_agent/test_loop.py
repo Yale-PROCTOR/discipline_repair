@@ -21,7 +21,7 @@ from dr_agent.agents.fake import FakeAgentBinary
 from dr_agent.artifacts import RunArtifacts
 from dr_agent.command import run_command
 from dr_agent.config import RunConfig
-from dr_agent.instrument import ReplayInstrumentation
+from dr_agent.instrument import ReplayInstrumentation, load_report
 from dr_agent.loop import run_repair
 from dr_agent.models import (
     AgentRun,
@@ -236,8 +236,8 @@ class TestConvergence:
         )
         assert result.repaired_all
         assert len(result.iterations) == 2
-        assert result.iterations[0].index == 1
-        assert result.iterations[1].index == 2
+        # Each pass numbers its own attempts.
+        assert [record.index for record in result.iterations] == [1, 1]
 
     def test_each_tool_keeps_its_own_counts(self, config: RunConfig) -> None:
         """The run's totals mix tools; what each one found and left stays apart."""
@@ -870,7 +870,7 @@ class TestEvidence:
 
     @staticmethod
     def attempt(config: RunConfig, artifacts: RunArtifacts) -> Path:
-        return artifacts.root / "iterations" / "01"
+        return artifacts.root / "iterations" / "01-ptr-offset" / "01"
 
     def test_a_rejected_attempt_leaves_its_reasoning(
         self, config: RunConfig, tmp_path: Path
@@ -906,7 +906,9 @@ class TestEvidence:
         target = result.iterations[0].target
         recorded = [
             IterationTarget.model_validate_json(
-                (artifacts.root / "iterations" / index / "target.json").read_text()
+                (artifacts.root / "iterations" / "01-ptr-offset" / index)
+                .joinpath("target.json")
+                .read_text()
             )
             for index in ("01", "02")
         ]
@@ -985,7 +987,8 @@ class TestEvidence:
         assert json.loads(second["sites.json"])["count"] == 2
         # The retry starts from the code before the rejected attempt.
         assert sources == ["// original\n", "// original\n"]
-        kept = sorted((tmp_path / "artifacts").glob("iterations/02/previous/*"))
+        retry = tmp_path / "artifacts" / "iterations" / "01-ptr-offset" / "02"
+        kept = sorted(retry.glob("previous/*"))
         assert [path.name for path in kept] == ["attempt.diff", "sites.json"]
 
     def test_the_occurrences_file_exists_only_while_the_agent_runs(
@@ -1008,7 +1011,7 @@ class TestEvidence:
         )
         assert seen == [True]
         assert not (workspaces[0] / ".prompts").exists()
-        kept = list((tmp_path / "artifacts").glob("iterations/*/sites.json"))
+        kept = list((tmp_path / "artifacts").glob("iterations/*/*/sites.json"))
         assert len(kept) == 1
 
     @pytest.mark.parametrize(("stderr", "kept"), [("boom\n", True), ("", False)])
@@ -1069,14 +1072,14 @@ class TestEvidence:
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
         )
-        kept = artifacts.root / "iterations"
-        assert [path.name for path in kept.iterdir()] == ["00-baseline_ptr_offset"]
-        assert (kept / "00-baseline_ptr_offset" / "baseline.json").exists()
+        kept = artifacts.root / "iterations" / "01-ptr-offset"
+        assert [path.name for path in kept.iterdir()] == ["baseline"]
+        assert (kept / "baseline" / "baseline.json").exists()
 
     def test_each_tool_has_a_baseline_to_replay(
         self, config: RunConfig, tmp_path: Path
     ) -> None:
-        """Numbered after the iteration whose code it measured."""
+        """One directory per pass, in the order they ran, each with its baseline."""
         artifacts = RunArtifacts(tmp_path / "artifacts")
         axm_before = InstrumentationReport(
             occurrences=(TestCauseTargets.site(1, "src/lib.rs:9:5"),)
@@ -1094,18 +1097,21 @@ class TestEvidence:
             artifacts=artifacts,
         )
         kept = artifacts.root / "iterations"
-        assert sorted(path.name for path in kept.iterdir()) == [
-            "00-baseline_ptr_offset",
-            "01",
-            "01-baseline_axm_violation",
-            "02",
+        assert sorted(
+            path.relative_to(kept).as_posix() for path in kept.glob("*/*")
+        ) == [
+            "01-ptr-offset/01",
+            "01-ptr-offset/baseline",
+            "02-axm-violation/01",
+            "02-axm-violation/baseline",
         ]
         assert not (artifacts.root / "baseline.json").exists()
         ptr = ReplayInstrumentation.from_files(
-            [kept / "00-baseline_ptr_offset" / "baseline.json"], PtrOffsetOccurrence
+            [kept / "01-ptr-offset" / "baseline" / "baseline.json"],
+            PtrOffsetOccurrence,
         )
         axm = ReplayInstrumentation.from_files(
-            [kept / "01-baseline_axm_violation" / "baseline.json"],
+            [kept / "02-axm-violation" / "baseline" / "baseline.json"],
             AxmViolationOccurrence,
         )
         assert ptr.report(tmp_path).keys() == report(81, 141).keys()
@@ -1123,10 +1129,10 @@ class TestEvidence:
             tests=ScriptedTestRunner(PASSING),
             artifacts=artifacts,
         )
-        kept = artifacts.root / "iterations"
+        kept = artifacts.root / "iterations" / "01-ptr-offset"
         assert sorted(
             path.relative_to(kept).as_posix() for path in kept.rglob("run.out")
-        ) == ["00-baseline_ptr_offset/instrument/run.out", "01/instrument/run.out"]
+        ) == ["01/instrument/run.out", "baseline/instrument/run.out"]
         assert not (artifacts.root / "instrument").exists()
 
 
@@ -1361,15 +1367,20 @@ class TestResume:
         # The retry of the rejected attempt, numbered after the stopped run's.
         assert [record.index for record in result.iterations] == [3]
         assert "Previous attempt (#1) was rejected" in agent.prompts[0]
+        kept = artifacts.root / "iterations" / "01-ptr-offset"
         recorded = IterationTarget.model_validate_json(
-            (artifacts.root / "iterations" / "03" / "target.json").read_text()
+            (kept / "03" / "target.json").read_text()
         )
         assert recorded.attempt == 2
         # The cut-short iteration is kept, apart.
-        assert (artifacts.root / "iterations" / "03-interrupted" / "prompt.md").exists()
+        assert (kept / "03-interrupted" / "prompt.md").exists()
+        # The stopped run's baseline stays; the resumed run's first measurement
+        # goes after the attempt whose code it saw.
         assert len(result.baseline.occurrences) == 2
+        assert len(load_report(kept / "baseline" / "baseline.json").occurrences) == 2
+        assert (kept / "02-resumed" / "baseline.json").exists()
         assert result.resumed == ResumedRun(
-            iterations=2, repairs=1, interrupted=("03-interrupted",)
+            iterations=2, repairs=1, interrupted=("01-ptr-offset/03-interrupted",)
         )
         assert result.final.is_clean
         assert (config.output / "src" / "lib.rs").read_text() == "// second repair\n"

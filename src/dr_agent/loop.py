@@ -33,12 +33,13 @@ from dr_agent.prompts import (
     render_sites,
 )
 from dr_agent.resume import (
-    ITERATIONS_DIR,
+    BASELINE_DIR,
     TARGET_FILE,
     Ledger,
     Resumed,
     ResumeError,
     ToolState,
+    pass_dir,
     resume,
 )
 from dr_agent.targets import build_targets, select_target
@@ -62,12 +63,9 @@ _BUILD_FAILED_TESTS = TestResult(
 INSTRUMENT_DIR = "instrument"
 """Where in a measurement's directory the analyzer keeps its raw output."""
 BASELINE_FILE = "baseline.json"
-
-
-def baseline_dir(offset: int, tool: str) -> str:
-    """Where a tool's first measurement goes in the evidence, beside the
-    iterations: numbered after the last iteration before it, whose code it saw."""
-    return f"{ITERATIONS_DIR}/{offset:02d}-baseline_{tool.replace('-', '_')}"
+RESUMED_SUFFIX = "-resumed"
+"""On the directory of a resumed pass's first measurement, after the number of
+the attempt whose code it saw."""
 
 
 def run_repair(
@@ -118,7 +116,7 @@ def run_repair(
             baseline_occurrences: list[Occurrence] = []
             final_occurrences: list[Occurrence] = []
 
-            for tool in tools:
+            for position, tool in enumerate(tools, start=1):
                 logger.info("running discipline tool: %s", tool.name)
                 tool_result = _iterate(
                     config,
@@ -128,7 +126,7 @@ def run_repair(
                     tests=tests,
                     artifacts=artifacts,
                     checkpoints_enabled=checkpoints_enabled,
-                    iteration_offset=resumed.iterations + len(all_iterations),
+                    evidence=pass_dir(position, tool.name),
                     state=resumed.state(tool.name, config.max_attempts_per_target),
                 )
                 all_iterations.extend(tool_result.iterations)
@@ -257,9 +255,10 @@ def _iterate(
     tests: TestRunner,
     artifacts: RunArtifacts | None,
     checkpoints_enabled: bool,
-    iteration_offset: int = 0,
+    evidence: str,
     state: ToolState | None = None,
 ) -> RunResult:
+    """Run one pass of `tool`; its evidence goes to `evidence`, a `pass_dir`."""
     # Committed, so an agent's edit to the harness shows in the diff, and the
     # revert of a rejected attempt restores it.
     tool.scaffold_workspace(workspace)
@@ -283,14 +282,18 @@ def _iterate(
     if state is None:
         state = ToolState(Ledger(config.max_attempts_per_target))
     ledger = state.ledger
-    measured = baseline_dir(iteration_offset, tool.name)
+    # A resumed pass keeps the stopped run's baseline; what it measures now, on the
+    # code the replayed repairs rebuilt, goes after the attempt that left it.
+    measured = (
+        f"{evidence}/{BASELINE_DIR}"
+        if state.baseline is None
+        else f"{evidence}/{state.attempts:02d}{RESUMED_SUFFIX}"
+    )
     current = tool.report(
         workspace,
         evidence=_evidence(artifacts, f"{measured}/{INSTRUMENT_DIR}"),
     )
     if artifacts is not None:
-        # What this measurement saw; on a resumed run that is the code the replayed
-        # repairs rebuilt, while the tool's baseline stays the stopped run's.
         artifacts.write_model(f"{measured}/{BASELINE_FILE}", current)
     baseline = state.baseline or current
     logger.info(
@@ -325,7 +328,7 @@ def _iterate(
             )
             break
 
-        index = iteration_offset + attempt_count
+        index = state.attempts + attempt_count
         attempt = ledger.attempt(target.label)
         logger.info(
             "[%s] iteration %d: %s (attempt %d)",
@@ -347,7 +350,7 @@ def _iterate(
         )
         # Written before the agent runs, so an attempt cut short by a kill still
         # has its prompt and the transcript streamed so far.
-        where = f"{ITERATIONS_DIR}/{index:02d}"
+        where = f"{evidence}/{index:02d}"
         transcript: Path | None = None
         if artifacts is not None:
             artifacts.write_model(

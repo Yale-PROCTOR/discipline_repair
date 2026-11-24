@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -17,10 +14,11 @@ from dr_agent.models import (
     GateDecision,
     GateVerdict,
     InstrumentationReport,
+    IterationTarget,
     TestOutcome,
     TestResult,
 )
-from dr_agent.resume import ResumeError, resume
+from dr_agent.resume import Resumed, ResumeError, resume
 from dr_agent.tools.axm_violation.discipline import AxmViolationTool
 
 
@@ -33,12 +31,20 @@ def workspace(tmp_path: Path) -> Path:
     return project
 
 
+PASS = "iterations/01-axm-violation"
+TARGET = IterationTarget(
+    tool="axm-violation",
+    label="write in src/lib.rs: `a = b;`",
+    title="write at src/lib.rs:30:5: `a = b;`",
+    attempt=1,
+)
+
+
 def _iteration(
     artifacts: RunArtifacts,
-    index: str,
+    where: str,
     decision: GateDecision,
     *,
-    sites: Mapping[str, Any],
     patch: str = "",
 ) -> None:
     verdict = GateVerdict(
@@ -46,39 +52,33 @@ def _iteration(
         build=BuildResult(ok=True, exit_code=0),
         tests=TestResult(outcome=TestOutcome.PASSED),
     )
-    artifacts.write_model(f"iterations/{index}/verdict.json", verdict)
-    artifacts.write_model(f"iterations/{index}/before.json", InstrumentationReport())
-    artifacts.write(f"iterations/{index}/sites.json", json.dumps(sites))
+    artifacts.write_model(f"{where}/verdict.json", verdict)
+    artifacts.write_model(f"{where}/before.json", InstrumentationReport())
+    artifacts.write_model(f"{where}/target.json", TARGET)
     if patch:
-        artifacts.write(f"iterations/{index}/attempt.diff", patch)
+        artifacts.write(f"{where}/attempt.diff", patch)
 
 
 def _tool() -> AxmViolationTool:
     return AxmViolationTool(ReplayInstrumentation([InstrumentationReport()]))
 
 
-CAUSES: dict[str, Any] = {
-    "causes": [
-        {
-            "cause": "write at src/lib.rs:30:5: `a = b;`",
-            "id": "write in src/lib.rs: `a = b;`",
-        }
-    ],
-    "target": {"causes": ["write at src/lib.rs:30:5: `a = b;`"], "file": "src/lib.rs"},
-}
-
-
-def test_a_run_from_before_targets_were_recorded_names_them_by_cause_id(
-    workspace: Path, tmp_path: Path
-) -> None:
-    """Its sites file names the target's causes; the cause index identifies them."""
-    artifacts = RunArtifacts(tmp_path / "artifacts")
-    _iteration(artifacts, "01", GateDecision.REJECT, sites=CAUSES)
-    resumed = resume(
+def _resume(workspace: Path, artifacts: RunArtifacts) -> Resumed:
+    return resume(
         workspace, artifacts, tools=[_tool()], max_attempts=2, repair_message="repair "
     )
-    ledger = resumed.tools["axm-violation"].ledger
-    assert ledger.failures == {"write in src/lib.rs: `a = b;`": 1}
+
+
+def test_a_pass_continues_its_numbering_and_remembers_its_rejections(
+    workspace: Path, tmp_path: Path
+) -> None:
+    artifacts = RunArtifacts(tmp_path / "artifacts")
+    artifacts.write_model(f"{PASS}/baseline/baseline.json", InstrumentationReport())
+    _iteration(artifacts, f"{PASS}/01", GateDecision.REJECT)
+    resumed = _resume(workspace, artifacts)
+    state = resumed.tools["axm-violation"]
+    assert state.ledger.failures == {TARGET.label: 1}
+    assert state.attempts == 1
     assert resumed.iterations == 1
     assert resumed.repairs == 0
 
@@ -92,12 +92,35 @@ def test_an_accepted_change_that_no_longer_applies_stops_the_resume(
         "--- a/src/lib.rs\n+++ b/src/lib.rs\n"
         "@@ -1 +1 @@\n-// something else\n+// repaired\n"
     )
-    _iteration(artifacts, "01", GateDecision.ACCEPT, sites=CAUSES, patch=patch)
+    _iteration(artifacts, f"{PASS}/01", GateDecision.ACCEPT, patch=patch)
     with pytest.raises(ResumeError, match="does not apply"):
-        resume(
-            workspace,
-            artifacts,
-            tools=[_tool()],
-            max_attempts=2,
-            repair_message="repair ",
-        )
+        _resume(workspace, artifacts)
+
+
+def test_a_run_with_its_iterations_side_by_side_is_refused(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """Recorded before dr-agent kept them by pass: it starts again instead."""
+    artifacts = RunArtifacts(tmp_path / "artifacts")
+    _iteration(artifacts, "iterations/01", GateDecision.REJECT)
+    with pytest.raises(ResumeError, match="run it again from the start"):
+        _resume(workspace, artifacts)
+
+
+def test_a_pass_of_a_tool_not_run_now_is_refused(
+    workspace: Path, tmp_path: Path
+) -> None:
+    artifacts = RunArtifacts(tmp_path / "artifacts")
+    _iteration(artifacts, "iterations/01-ptr-offset/01", GateDecision.REJECT)
+    with pytest.raises(ResumeError, match="not of the tools run now"):
+        _resume(workspace, artifacts)
+
+
+def test_an_attempt_that_does_not_name_its_target_is_refused(
+    workspace: Path, tmp_path: Path
+) -> None:
+    artifacts = RunArtifacts(tmp_path / "artifacts")
+    _iteration(artifacts, f"{PASS}/01", GateDecision.REJECT)
+    artifacts.path(f"{PASS}/01/target.json").unlink()
+    with pytest.raises(ResumeError, match="does not name its target"):
+        _resume(workspace, artifacts)

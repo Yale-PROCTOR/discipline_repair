@@ -10,10 +10,10 @@ made them; replaying the verdicts rebuilds what the run remembered of its target
 
 from __future__ import annotations
 
-import json
 import logging
+import re
 import shutil
-from collections.abc import Iterable, Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,12 +32,27 @@ from dr_agent.tools.base import DisciplineTool
 logger = logging.getLogger(__name__)
 
 ITERATIONS_DIR = "iterations"
+"""Holds one directory per pass of a tool, `pass_dir`; in each, the tool's
+baseline and its attempts, numbered from 01."""
+BASELINE_DIR = "baseline"
 TARGET_FILE = "target.json"
 """Which target an iteration attempted, in its directory of the artifacts."""
 PATCH_FILE = "attempt.diff"
 VERDICT_FILE = "verdict.json"
 INTERRUPTED_SUFFIX = "-interrupted"
 """Set on the directory of an iteration a stop cut short, which has no verdict."""
+
+
+_PASS = re.compile(r"(?P<position>\d+)-(?P<tool>.+)")
+
+
+def pass_dir(position: int, tool: str) -> str:
+    """Where the `position`-th pass of the run, `tool`'s, keeps its evidence.
+
+    Passes run one after another on the same tree, so their order, with the
+    attempts' order within each, is the order the tree was changed in.
+    """
+    return f"{ITERATIONS_DIR}/{position:02d}-{tool}"
 
 
 class ResumeError(RuntimeError):
@@ -83,6 +98,8 @@ class ToolState:
     ledger: Ledger
     baseline: InstrumentationReport | None = None
     """The report its first iteration started from: the run's own baseline."""
+    attempts: int = 0
+    """Its attempts with a verdict; its numbering continues after them."""
 
 
 @dataclass
@@ -94,7 +111,8 @@ class Resumed:
     repairs: int = 0
     """The accepted ones among them, replayed onto the workspace."""
     interrupted: list[str] = field(default_factory=list)
-    """Where the iterations a stop cut short were set aside, under `iterations/`."""
+    """Where the iterations a stop cut short were set aside, under `iterations/`,
+    as `<pass>/<attempt>-interrupted`."""
     tools: dict[str, ToolState] = field(default_factory=dict)
 
     def summary(self) -> ResumedRun:
@@ -112,7 +130,7 @@ def resume(
     workspace: Path,
     artifacts: RunArtifacts,
     *,
-    tools: Iterable[DisciplineTool],
+    tools: Sequence[DisciplineTool],
     max_attempts: int,
     repair_message: str,
 ) -> Resumed:
@@ -120,56 +138,98 @@ def resume(
 
     `workspace` holds the input at its baseline checkpoint.  Each accepted attempt
     is applied and checkpointed with `repair_message` and its title, as the run
-    did; an iteration cut short is set aside, and is attempted again.
+    did; an iteration cut short is set aside, and is attempted again.  `tools` are
+    those run now, in their order: the stopped run's passes must be theirs.
     """
-    by_name = {tool.name: tool for tool in tools}
     resumed = Resumed()
-    for directory in _iterations(artifacts):
-        if not (directory / VERDICT_FILE).exists():
-            resumed.interrupted.append(_set_aside(directory))
-            continue
-        verdict = GateVerdict.model_validate_json(
-            (directory / VERDICT_FILE).read_text()
-        )
-        tool = _tool_of(directory, by_name)
+    for tool, directory in _passes(artifacts, tools):
         state = resumed.state(tool.name, max_attempts)
-        before = _report(directory / "before.json", tool)
-        if state.baseline is None:
-            state.baseline = before
-        target = _target_of(directory, state.ledger)
-        patch_file = directory / PATCH_FILE
-        patch = patch_file.read_text() if patch_file.exists() else ""
-        resumed.iterations += 1
-
-        if verdict.accepted:
-            if patch and not project_ops.apply(workspace, patch_file):
-                raise ResumeError(f"{patch_file} does not apply to the workspace")
-            project_ops.checkpoint(workspace, f"{repair_message}{target.title}")
-            state.ledger.accept(target.label)
-            resumed.repairs += 1
-            continue
-
-        after = directory / "after.json"
-        state.ledger.reject(
-            target.label,
-            target.title,
-            state.ledger.attempt(target.label),
-            PreviousAttempt(
-                verdict=verdict,
-                patch=patch,
-                remaining=_report(after, tool) if after.exists() else None,
-                start=before,
-            ),
-        )
+        for attempt in _attempts(directory):
+            if not (attempt / VERDICT_FILE).exists():
+                resumed.interrupted.append(_set_aside(attempt))
+                continue
+            _replay(workspace, attempt, tool, state, resumed, repair_message)
     return resumed
 
 
-def _iterations(artifacts: RunArtifacts) -> list[Path]:
-    """The stopped run's iteration directories, in the order it made them."""
+def _replay(
+    workspace: Path,
+    directory: Path,
+    tool: DisciplineTool,
+    state: ToolState,
+    resumed: Resumed,
+    repair_message: str,
+) -> None:
+    """Replay one attempt with a verdict: apply it if it was accepted, remember
+    the rejection otherwise."""
+    verdict = GateVerdict.model_validate_json((directory / VERDICT_FILE).read_text())
+    before = _report(directory / "before.json", tool)
+    if state.baseline is None:
+        state.baseline = before
+    target = _target_of(directory, state.ledger)
+    patch_file = directory / PATCH_FILE
+    patch = patch_file.read_text() if patch_file.exists() else ""
+    resumed.iterations += 1
+    state.attempts += 1
+
+    if verdict.accepted:
+        if patch and not project_ops.apply(workspace, patch_file):
+            raise ResumeError(f"{patch_file} does not apply to the workspace")
+        project_ops.checkpoint(workspace, f"{repair_message}{target.title}")
+        state.ledger.accept(target.label)
+        resumed.repairs += 1
+        return
+
+    after = directory / "after.json"
+    state.ledger.reject(
+        target.label,
+        target.title,
+        state.ledger.attempt(target.label),
+        PreviousAttempt(
+            verdict=verdict,
+            patch=patch,
+            remaining=_report(after, tool) if after.exists() else None,
+            start=before,
+        ),
+    )
+
+
+def _passes(
+    artifacts: RunArtifacts, tools: Sequence[DisciplineTool]
+) -> list[tuple[DisciplineTool, Path]]:
+    """The stopped run's passes in the order it made them, each with its tool."""
     root = artifacts.root / ITERATIONS_DIR
     if not root.is_dir():
         return []
-    numbered = [path for path in root.iterdir() if path.name.isdigit()]
+    if any(path.name.isdigit() for path in root.iterdir()):
+        raise ResumeError(
+            f"{root} holds its iterations side by side, as dr-agent did before it "
+            "kept them by pass; run it again from the start"
+        )
+    passes: list[tuple[DisciplineTool, Path]] = []
+    for directory in sorted(root.iterdir(), key=_position):
+        match = _PASS.fullmatch(directory.name)
+        if match is None or not directory.is_dir():
+            continue
+        position, name = int(match["position"]), match["tool"]
+        if not 1 <= position <= len(tools) or tools[position - 1].name != name:
+            run_now = ", ".join(tool.name for tool in tools)
+            raise ResumeError(
+                f"{directory.name} is a pass of {name}, not of the tools run now, "
+                f"in order: {run_now}"
+            )
+        passes.append((tools[position - 1], directory))
+    return passes
+
+
+def _position(directory: Path) -> int:
+    match = _PASS.fullmatch(directory.name)
+    return int(match["position"]) if match else 0
+
+
+def _attempts(directory: Path) -> list[Path]:
+    """A pass's attempt directories, in the order it made them."""
+    numbered = [path for path in directory.iterdir() if path.name.isdigit()]
     return sorted(numbered, key=lambda path: int(path.name))
 
 
@@ -182,23 +242,9 @@ def _set_aside(directory: Path) -> str:
         count += 1
         target = directory.with_name(f"{directory.name}{INTERRUPTED_SUFFIX}-{count}")
     shutil.move(directory, target)
-    logger.info("iteration %s was cut short; kept as %s", directory.name, target.name)
-    return target.name
-
-
-def _tool_of(directory: Path, tools: Mapping[str, DisciplineTool]) -> DisciplineTool:
-    recorded = directory / TARGET_FILE
-    if recorded.exists():
-        name = IterationTarget.model_validate_json(recorded.read_text()).tool
-        if name not in tools:
-            raise ResumeError(f"{directory.name} was made by {name}, not run now")
-        return tools[name]
-    if len(tools) != 1:
-        raise ResumeError(
-            f"{directory.name} does not say which tool made it; resume it with that "
-            "tool alone"
-        )
-    return next(iter(tools.values()))
+    where = f"{directory.parent.name}/{target.name}"
+    logger.info("iteration %s was cut short; kept as %s", directory.name, where)
+    return where
 
 
 @dataclass(frozen=True)
@@ -208,40 +254,20 @@ class _Target:
 
 
 def _target_of(directory: Path, ledger: Ledger) -> _Target:
-    """The target an iteration attempted.
-
-    Runs from before `target.json` was recorded name it only in the sites file,
-    by the causes' names; the cause index there gives their identities.
-    """
+    """The target an iteration attempted, as it recorded it."""
     recorded = directory / TARGET_FILE
-    if recorded.exists():
-        target = IterationTarget.model_validate_json(recorded.read_text())
-        if target.attempt != ledger.attempt(target.label):
-            logger.warning(
-                "%s: recorded as attempt %d of %s, replayed as attempt %d",
-                directory.name,
-                target.attempt,
-                target.label,
-                ledger.attempt(target.label),
-            )
-        return _Target(label=target.label, title=target.title)
-    try:
-        sites = json.loads((directory / "sites.json").read_text())
-        named = sites["target"]
-    except (OSError, ValueError, KeyError) as error:
-        raise ResumeError(f"{directory.name} does not name its target") from error
-    names = named.get("causes")
-    if names:
-        ids = {
-            entry["cause"]: entry.get("id", entry["cause"])
-            for entry in sites.get("causes", ())
-        }
-        return _Target(
-            label=" + ".join(ids.get(name, name) for name in names),
-            title=" + ".join(names),
+    if not recorded.exists():
+        raise ResumeError(f"{directory} does not name its target")
+    target = IterationTarget.model_validate_json(recorded.read_text())
+    if target.attempt != ledger.attempt(target.label):
+        logger.warning(
+            "%s: recorded as attempt %d of %s, replayed as attempt %d",
+            directory.name,
+            target.attempt,
+            target.label,
+            ledger.attempt(target.label),
         )
-    label = f"{named['file']}::{named.get('function') or '<file>'}"
-    return _Target(label=label, title=label)
+    return _Target(label=target.label, title=target.title)
 
 
 def _report(path: Path, tool: DisciplineTool) -> InstrumentationReport:

@@ -87,12 +87,25 @@ uv run dr-agent --rust-project <project> --run-dir <directory> --axm-group-by fu
 # not allowed with a group-by of function)
 uv run dr-agent --rust-project <project> --run-dir <directory> --no-debuginfo
 
-# Offline deterministic replay (requires no agent binary, LLM API, or compilers)
+# Offline deterministic replay (requires no agent binary, LLM API, or compilers):
+# a run's recorded reports stand in for the analyzer, one per call
 uv run dr-agent \
   --rust-project <project> \
   --run-dir <directory> \
   --agent fake \
+  --tools axm-violation \
   --replay <path/to/baseline.json> <path/to/after.json>
+
+# Replay a run of several tools: each replays its own reports
+# (--replay gives every tool the same ones, from the first)
+uv run dr-agent \
+  --rust-project <project> \
+  --run-dir <directory> \
+  --agent fake \
+  --ptr-offset-replay <artifacts>/iterations/01-ptr-offset/baseline/baseline.json \
+                      <artifacts>/iterations/01-ptr-offset/01/after.json \
+  --axm-replay <artifacts>/iterations/02-axm-violation/baseline/baseline.json \
+               <artifacts>/iterations/02-axm-violation/01/after.json
 ```
 
 ### 2. Standalone Analyzers
@@ -119,7 +132,7 @@ status is `failure`.
 
 - **Inputs**: Rust project (**read-only**), output destination, test package, and optional C project.
 - **Deliverable**: `out/rust` (a Cargo-buildable, test-passing Rust project preserving Git history).
-- **Evidence**: `out/artifacts` (`stage_output.json`, `dr-agent.log`, `baseline.json`, `report.json`, iterations).
+- **Evidence**: `out/artifacts` (`stage_output.json`, `dr-agent.log`, `report.json`, and `iterations/`: one directory per pass of a tool, with its baseline and attempts).
 - **Scratch**: `work/` (isolated staging workspace; cleaned up on completion).
 - **Console**: Strictly silent. Nothing reaches stdout/stderr; all logging and execution streams are redirected to `dr-agent.log`.
 
@@ -156,15 +169,33 @@ The only outputs are the exit code and the corresponding artifacts of the format
       stage_output.json  status, metrics, error
       dr-agent.log       complete redirected output stream
       config.json        run configuration used
-      baseline.json      initial combined instrumentation report
-      report.json        full final outcome
-      instrument/<tool>/ instrumentation outputs per pass, per tool
-      iterations/NN-<target>/
-                         prompt.md, before.json, after.json, verdict.json,
-                         agent.jsonl (streamed live), agent.log,
-                         agent.stderr.log (when non-empty), attempt.diff
+      report.json        full final outcome, each tool's baseline and final report
+      accepted.diff      only for a run that did not finish: the repairs it accepted
+      iterations/
+        01-ptr-offset/   one per pass of a tool, numbered in the order they ran
+          baseline/      the tool's first report (baseline.json), and the
+                         analyzer's raw output it was read from (instrument/)
+          01/            one per attempt, numbered within the pass:
+                           target.json, prompt.md, sites.json,
+                           previous/ (on a retry: the rejected attempt),
+                           agent.jsonl (streamed live), agent.log,
+                           agent.stderr.log (when non-empty), attempt.diff,
+                           before.json, verdict.json,
+                           after.json and instrument/ (when it built)
+          02/
+        02-axm-violation/
+          baseline/
+          01/
   work/                staging copies; scratch, not output
 ```
 
-A missing `attempt.diff` indicates the agent made no changes. Checkpoints preserve the
-project's Git history across repairs.
+The passes in order, and the attempts in order within each, are the order in which the
+project was changed. A missing `attempt.diff` indicates the agent made no changes; an
+attempt that did not build has no `after.json` and no `instrument/`: nothing was
+re-analysed. Checkpoints preserve the project's Git history across repairs.
+
+A resumed run (`--resume`) continues each pass's numbering. An attempt a stop cut short
+is kept as `NN-interrupted/` and attempted again. The resumed run's first report goes to
+`NN-resumed/`, after the attempt whose code it measured, and the pass keeps its original
+`baseline/`. A run recorded before attempts were kept by pass cannot be resumed and has
+to be started again.
