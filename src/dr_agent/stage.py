@@ -10,6 +10,8 @@ Only the translation is here.  The run itself is `runner.execute`.
 from __future__ import annotations
 
 import argparse
+import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,9 @@ from dr_agent import runner
 from dr_agent.config import RunConfig
 from dr_agent.envelope import ContractError, StageInput, StageOutput
 from dr_agent.runner import STAGE_ID
+
+_MAX_FINALIZATION_RESERVE_S = 300.0
+_MIN_FINALIZATION_RESERVE_S = 2.0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,6 +51,7 @@ def run_stage(input_path: Path, output_path: Path) -> int:
 
 
 def _run(input_path: Path) -> StageOutput:
+    started = time.monotonic()
     try:
         stage_input = StageInput.read(input_path)
     except Exception as error:
@@ -61,7 +67,21 @@ def _run(input_path: Path) -> StageOutput:
     )
     try:
         config = build_stage_config(stage_input)
-        return runner.execute(config, stage_id=stage_input.stage_id, no_fail=no_fail)
+        deadline = None
+        if (timeout_s := stage_input.framework.timeout_s) is not None:
+            hard_deadline = started + timeout_s
+            launched_deadline = os.environ.get("PROCTOR_STAGE_DEADLINE_MONOTONIC")
+            if launched_deadline is not None:
+                hard_deadline = min(hard_deadline, float(launched_deadline))
+            reserve = min(
+                _MAX_FINALIZATION_RESERVE_S,
+                timeout_s / 2,
+                max(_MIN_FINALIZATION_RESERVE_S, timeout_s / 10),
+            )
+            deadline = hard_deadline - reserve
+        return runner.execute(
+            config, stage_id=stage_input.stage_id, no_fail=no_fail, deadline=deadline
+        )
     except Exception as error:
         return runner.failure(stage_input.stage_id, str(error), no_fail=no_fail)
     finally:

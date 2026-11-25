@@ -450,7 +450,7 @@ class TestSigterm:
     def test_a_stopped_run_still_leaves_a_failure_envelope(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_fail: bool
     ) -> None:
-        def stopped(*_: Any) -> RunResult:
+        def stopped(*_: Any, **__: Any) -> RunResult:
             sigterm_once().join()
             time.sleep(5)
             raise AssertionError("not stopped")

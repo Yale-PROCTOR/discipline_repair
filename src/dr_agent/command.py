@@ -10,8 +10,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
-from contextlib import ExitStack, suppress
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
@@ -30,6 +31,31 @@ _PR_SET_CHILD_SUBREAPER = 36
 # Rounds of killing what a command left behind: each round reaps one more level
 # of a stray's descendants, which are re-parented here as their parents die.
 _STRAY_ROUNDS = 16
+
+_work_deadline: ContextVar[float | None] = ContextVar("work_deadline", default=None)
+
+
+class TimeBudgetExceeded(Exception):
+    """The stage must stop repair work and finalize its accepted output."""
+
+
+@contextmanager
+def limit_commands(deadline: float | None) -> Iterator[None]:
+    token = _work_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _work_deadline.reset(token)
+
+
+def remaining_work_time() -> float | None:
+    deadline = _work_deadline.get()
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeBudgetExceeded
+    return remaining
 
 
 @dataclass(frozen=True)
@@ -59,7 +85,7 @@ def run_command(
     env: Mapping[str, str] | None = None,
     stdout_path: Path | None = None,
 ) -> CommandResult:
-    """Run a command to completion, never raising for an unhappy outcome.
+    """Run a command to completion, or unwind when the stage budget runs out.
 
     A missing executable and a timeout are ordinary results here rather than
     exceptions, because callers uniformly want to record them and carry on.
@@ -80,6 +106,7 @@ def run_command(
     stdin is `/dev/null`: in a session of its own, the command has no terminal.
     """
     args = tuple(argv)
+    remaining_work_time()
     started = time.monotonic()
     with ExitStack() as stack:
         stdout = stack.enter_context(
@@ -110,17 +137,28 @@ def run_command(
             )
 
         timed_out = False
+        budget_limited = False
+        wait_timeout = timeout_s
         try:
-            exit_code = process.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            logger.warning(
-                "command timed out after %ss: %s", timeout_s, _describe(args)
+            remaining = remaining_work_time()
+            budget_limited = remaining is not None and (
+                timeout_s is None or remaining <= timeout_s
             )
+            wait_timeout = remaining if budget_limited else timeout_s
+            exit_code = process.wait(timeout=wait_timeout)
+        except subprocess.TimeoutExpired as error:
+            logger.warning(
+                "command timed out after %ss: %s", wait_timeout, _describe(args)
+            )
+            if budget_limited:
+                raise TimeBudgetExceeded from error
             timed_out = True
             exit_code = _TIMEOUT_EXIT_CODE
             _signal_group(process, signal.SIGTERM)
+            remaining = remaining_work_time()
+            grace = _GRACE_S if remaining is None else min(_GRACE_S, remaining)
             with suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=_GRACE_S)
+                process.wait(timeout=grace)
         finally:
             _signal_group(process, signal.SIGKILL)
             process.wait()

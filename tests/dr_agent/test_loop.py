@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import override
 
 import pytest
 
-from dr_agent import cargo
+from dr_agent import cargo, command, loop
 from dr_agent import project as project_ops
 from dr_agent.agents.fake import FakeAgentBinary
 from dr_agent.artifacts import RunArtifacts
-from dr_agent.command import run_command
+from dr_agent.command import TimeBudgetExceeded, run_command
 from dr_agent.config import RunConfig
 from dr_agent.instrument import ReplayInstrumentation, load_report
 from dr_agent.loop import run_repair
@@ -645,6 +647,43 @@ class TestBudget:
         )
         assert len(result.iterations) == 1
         assert not result.repaired_all
+
+    def test_cutoff_reports_only_measurements_of_the_saved_tree(
+        self, config: RunConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (config.rust_project / ".gitignore").write_text("src/ignored.rs\n")
+        now = time.monotonic()
+        deadline = now + 30
+        monkeypatch.setattr(command, "time", SimpleNamespace(monotonic=lambda: now))
+        attempts = 0
+
+        def edit(workspace: Path) -> None:
+            nonlocal attempts, now
+            attempts += 1
+            ignored = workspace / "src" / "ignored.rs"
+            if attempts == 1:
+                ignored.write_text("// accepted\n")
+            elif attempts == 2:
+                ignored.write_text("// rejected\n")
+            else:
+                # AXM measured this tree, which differs from the saved result.
+                assert ignored.read_text() == "// rejected\n"
+                now = deadline
+
+        result = run_repair(
+            config.model_copy(update={"max_attempts_per_target": 1}),
+            tools=[
+                *make_tools(report(81, 141), report(141)),
+                AxmViolationTool(ReplayInstrumentation([axm_sites(9)])),
+            ],
+            agent=FakeAgentBinary(edit),
+            tests=ScriptedTestRunner(PASSING),
+            deadline=deadline,
+        )
+        assert result.time_budget_exhausted
+        assert result.unmeasured_tools == ("axm-violation",)
+        assert result.final == report(141)
+        assert (config.output / "src" / "ignored.rs").read_text() == "// accepted\n"
 
 
 @pytest.mark.usefixtures("passing_build")
@@ -1578,6 +1617,92 @@ class TestResume:
         assert result.final.is_clean
         assert (config.output / "src" / "lib.rs").read_text() == "// second repair\n"
         assert not (artifacts.root / "accepted.diff").exists()
+
+    @pytest.mark.parametrize("during_replay", [False, True])
+    def test_cutoff_preserves_replayed_repairs_and_their_evidence(
+        self,
+        config: RunConfig,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        during_replay: bool,
+    ) -> None:
+        artifacts = RunArtifacts(tmp_path / "artifacts")
+
+        def tools() -> list[AxmViolationTool | PtrOffsetTool]:
+            return [
+                AxmViolationTool(ReplayInstrumentation([report()])),
+                *make_tools(report(81, 141, 181), report(141, 181), report(181)),
+            ]
+
+        repairs = iter(["// first repair\n", "// second repair\n"])
+
+        def edit(workspace: Path) -> None:
+            text = next(repairs, None)
+            if text is None:
+                raise RuntimeError("stopped")
+            edits(text)(workspace)
+
+        with pytest.raises(RuntimeError, match="stopped"):
+            run_repair(
+                config,
+                tools=tools(),
+                agent=FakeAgentBinary(edit),
+                tests=ScriptedTestRunner(PASSING),
+                artifacts=artifacts,
+            )
+
+        recovery_patch = artifacts.root / "accepted.diff"
+        original = recovery_patch.read_text()
+        now = time.monotonic()
+        deadline = now + 30
+        monkeypatch.setattr(command, "time", SimpleNamespace(monotonic=lambda: now))
+        apply = project_ops.apply
+        save = loop._AcceptedTree.save
+
+        def interrupt_second_patch(workspace: Path, patch: Path) -> bool:
+            nonlocal now
+            if patch.parent.name == "02":
+                now = deadline
+            return apply(workspace, patch)
+
+        def expire_after_replaying(
+            snapshot: loop._AcceptedTree,
+            workspace: Path,
+            agent: FakeAgentBinary,
+        ) -> None:
+            nonlocal now
+            save(snapshot, workspace, agent)
+            now = deadline
+
+        if during_replay:
+            monkeypatch.setattr(project_ops, "apply", interrupt_second_patch)
+        else:
+            monkeypatch.setattr(loop._AcceptedTree, "save", expire_after_replaying)
+
+        def resume_with_deadline() -> RunResult:
+            return run_repair(
+                config.model_copy(update={"resume": True}),
+                tools=tools(),
+                agent=FakeAgentBinary(),
+                tests=ScriptedTestRunner(PASSING),
+                artifacts=artifacts,
+                deadline=deadline,
+            )
+
+        if during_replay:
+            with pytest.raises(TimeBudgetExceeded):
+                resume_with_deadline()
+            assert recovery_patch.read_text() == original
+            assert not config.output.exists()
+        else:
+            result = resume_with_deadline()
+            assert result.time_budget_exhausted
+            assert result.unmeasured_tools == ("axm-violation", "ptr-offset")
+            assert not result.repaired_all
+            assert result.iterations == ()
+            assert (
+                config.output / "src" / "lib.rs"
+            ).read_text() == "// second repair\n"
 
     def test_a_target_abandoned_before_the_stop_stays_abandoned(
         self, config: RunConfig, tmp_path: Path

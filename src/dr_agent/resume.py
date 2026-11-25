@@ -197,7 +197,8 @@ def _replay(
     if verdict.accepted:
         if patch and not project_ops.apply(workspace, patch_file):
             raise ResumeError(f"{patch_file} does not apply to the workspace")
-        project_ops.checkpoint(workspace, f"{repair_message}{target.title}")
+        if not project_ops.checkpoint(workspace, f"{repair_message}{target.title}"):
+            raise ResumeError(f"cannot checkpoint the recorded repair in {directory}")
         ledger.accept(target.label)
         resumed.repairs += 1
         record.repairs += 1

@@ -19,6 +19,7 @@ from dr_agent.artifacts import (
     redirect_streams,
     setup_logging,
 )
+from dr_agent.command import TimeBudgetExceeded
 from dr_agent.config import RunConfig
 from dr_agent.envelope import ModelInfo, OutputDestinations, StageOutput, UsageSummary
 from dr_agent.instrument import ReplayInstrumentation
@@ -43,7 +44,13 @@ OUTPUT_NAME = "stage_output.json"
 """The outcome, left in the artifacts directory however the run was asked for."""
 
 
-def execute(config: RunConfig, *, stage_id: str, no_fail: bool = False) -> StageOutput:
+def execute(
+    config: RunConfig,
+    *,
+    stage_id: str,
+    no_fail: bool = False,
+    deadline: float | None = None,
+) -> StageOutput:
     """Run `config` and describe what happened.
 
     Nothing reaches the console, so this description and the exit code derived
@@ -54,7 +61,19 @@ def execute(config: RunConfig, *, stage_id: str, no_fail: bool = False) -> Stage
     with redirect_streams(artifacts.log), _terminating_on_sigterm():
         setup_logging(level=logging.DEBUG)
         try:
-            output = _success(config, run(config, artifacts), stage_id=stage_id)
+            output = _success(
+                config, run(config, artifacts, deadline=deadline), stage_id=stage_id
+            )
+        except TimeBudgetExceeded:
+            reason = "time budget exhausted without a recoverable accepted repair"
+            logger.info(reason)
+            output = StageOutput(
+                status="skipped",
+                stage_id=stage_id,
+                stage_version=STAGE_VERSION,
+                logs=(LOG_NAME,),
+                metadata={"stop_reason": "time_budget", "skip_reason": reason},
+            )
         except Exception as error:
             logger.exception("the run failed")
             output = failure(
@@ -113,7 +132,9 @@ def _terminating_on_sigterm() -> Iterator[None]:
         signal.signal(signal.SIGTERM, previous)
 
 
-def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
+def run(
+    config: RunConfig, artifacts: RunArtifacts, *, deadline: float | None = None
+) -> RunResult:
     """Repair `config.rust_project`, delivering the result to `config.output`."""
     artifacts.write_model("config.json", config)
 
@@ -123,6 +144,7 @@ def run(config: RunConfig, artifacts: RunArtifacts) -> RunResult:
         agent=get_agent(config.agent, config.model),
         tests=test_runner_for(config),
         artifacts=artifacts,
+        deadline=deadline,
     )
 
     artifacts.write_model("report.json", result)
@@ -216,11 +238,17 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
     Occurrences left behind are reported rather than treated as a failure: the
     output project builds, and a partial repair is still worth passing on.
     """
-    logger.info(
-        "%s: %d occurrence(s) remain",
-        "repaired" if result.repaired_all else "incomplete",
-        len(result.final.occurrences),
-    )
+    remaining = None if result.unmeasured_tools else len(result.final.occurrences)
+    if result.time_budget_exhausted:
+        logger.info("time budget exhausted; published the accepted repairs")
+    if remaining is None:
+        logger.info("final measurements unavailable for %s", result.unmeasured_tools)
+    else:
+        logger.info(
+            "%s: %d occurrence(s) remain",
+            "repaired" if result.repaired_all else "incomplete",
+            remaining,
+        )
     cum = result.cumulative_metrics
     usage = (
         UsageSummary(
@@ -249,6 +277,16 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
         metadata["tests_warnings"] = tests_warnings
     if result.resumed is not None:
         metadata["resumed"] = result.resumed.model_dump(mode="json")
+    if result.time_budget_exhausted:
+        metadata["stop_reason"] = "time_budget"
+    if result.unmeasured_tools:
+        metadata["unmeasured_tools"] = list(result.unmeasured_tools)
+    counts = _occurrences_by_tool(result)
+    baseline = (
+        None
+        if any(tool["baseline"] is None for tool in counts.values())
+        else len(result.baseline.occurrences)
+    )
 
     return StageOutput(
         status="success",
@@ -268,9 +306,9 @@ def _success(config: RunConfig, result: RunResult, *, stage_id: str) -> StageOut
         models=_models(config),
         usage=usage,
         metrics={
-            "baseline_occurrences": len(result.baseline.occurrences),
-            "remaining_occurrences": len(result.final.occurrences),
-            "occurrences_by_tool": _occurrences_by_tool(result),
+            "baseline_occurrences": baseline,
+            "remaining_occurrences": remaining,
+            "occurrences_by_tool": counts,
             "passes": len(result.tools),
             "iterations": len(result.iterations),
             "resumed_iterations": result.resumed.iterations if result.resumed else 0,
@@ -294,13 +332,18 @@ def _metadata(config: RunConfig) -> dict[str, Any]:
     return {"agent": config.agent}
 
 
-def _occurrences_by_tool(result: RunResult) -> dict[str, dict[str, int]]:
-    """Per tool, the baseline of its first pass and the count of its last: no
-    repair was accepted after that, so it is the delivered code's."""
-    counts: dict[str, dict[str, int]] = {}
+def _occurrences_by_tool(result: RunResult) -> dict[str, dict[str, int | None]]:
+    """Report each tool's first baseline and its count on the delivered code."""
+    counts: dict[str, dict[str, int | None]] = {}
     for tool in result.tools:
         counts.setdefault(tool.tool, {"baseline": len(tool.baseline.occurrences)})
         counts[tool.tool]["remaining"] = len(tool.final.occurrences)
+    for tool_name in result.unmeasured_tools:
+        counts.setdefault(tool_name, {"baseline": None})["remaining"] = None
+    if result.time_budget_exhausted:
+        for tool_name in counts.keys() - set(result.unmeasured_tools):
+            # At cutoff only the analyzer that accepted the saved tree has a count.
+            counts[tool_name]["remaining"] = len(result.final.occurrences)
     return counts
 
 

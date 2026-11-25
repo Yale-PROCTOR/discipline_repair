@@ -343,7 +343,7 @@ class RunResult(BaseModel):
     baseline: InstrumentationReport
     """Each tool's first baseline, together; `tools` keeps them apart."""
     final: InstrumentationReport
-    """Each tool's last report, together: all measured on the delivered code."""
+    """Reports measured on the delivered code, combined."""
     tools: tuple[ToolResult, ...] = ()
     """Each pass's own baseline and final report, in the order they ran."""
     iterations: tuple[IterationRecord, ...] = ()
@@ -352,10 +352,13 @@ class RunResult(BaseModel):
     resumed: ResumedRun | None = None
     """The stopped run this one continued, if any; its iterations are not in
     `iterations`."""
+    time_budget_exhausted: bool = False
+    unmeasured_tools: tuple[str, ...] = ()
+    """Tools without a current report when the stage budget ran out."""
 
     @property
     def repaired_all(self) -> bool:
-        return self.final.is_clean
+        return not self.unmeasured_tools and self.final.is_clean
 
     @property
     def cumulative_metrics(self) -> dict[str, Any]:

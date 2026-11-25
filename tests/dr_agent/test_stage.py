@@ -8,13 +8,15 @@ pipeline goes on.
 from __future__ import annotations
 
 import json
+import time
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from dr_agent import cargo, runner
+from dr_agent import cargo, command, runner
 from dr_agent import project as project_ops
 from dr_agent.agents.fake import FakeAgentBinary
 from dr_agent.artifacts import LOG_NAME
@@ -70,7 +72,9 @@ class Envelope:
         self.input = tmp_path / "stage_input.json"
         self.output = tmp_path / "stage_output.json"
 
-    def write(self, *, no_fail: bool = False, **overrides: Any) -> Envelope:
+    def write(
+        self, *, no_fail: bool = False, timeout_s: int | None = None, **overrides: Any
+    ) -> Envelope:
         payload: dict[str, Any] = {
             "schema_version": 1,
             "run_id": "test-run",
@@ -88,7 +92,11 @@ class Envelope:
                 "rule_set": None,
                 "artifacts_dir": str(self.artifacts),
             },
-            "framework": {"workdir": str(self.workdir), "no_fail": no_fail},
+            "framework": {
+                "workdir": str(self.workdir),
+                "no_fail": no_fail,
+                "timeout_s": timeout_s,
+            },
         }
         config_payload = {"agent": "fake", "test_runner": "null"}
         if "config" in overrides:
@@ -282,6 +290,99 @@ class TestPartialRepair:
         assert metrics["iterations"] == 1
 
 
+class TestTimeBudget:
+    @pytest.mark.parametrize("repairs", [0, 1])
+    def test_expiry_during_an_attempt_publishes_only_accepted_repairs(
+        self, envelope: Envelope, monkeypatch: pytest.MonkeyPatch, repairs: int
+    ) -> None:
+        now = time.monotonic()
+        monkeypatch.setattr(command, "time", SimpleNamespace(monotonic=lambda: now))
+        (envelope.source / ".gitignore").write_text("src/ignored.rs\n")
+        (envelope.source / "src" / "ignored.rs").write_text("// ignored input\n")
+        (envelope.source / "src" / "unused.rs").touch()
+
+        attempts = 0
+
+        def edit(workspace: Path) -> None:
+            nonlocal attempts, now
+            attempts += 1
+            source = workspace / "src" / "lib.rs"
+            if attempts <= repairs:
+                source.write_text("// accepted\n")
+                (workspace / "src" / "ignored.rs").write_text(
+                    "// accepted dependency\n"
+                )
+                (workspace / "src" / "unused.rs").unlink()
+            else:
+                source.write_text("// interrupted\n")
+                (workspace / "src" / "unfinished.rs").touch()
+                (workspace / "src" / "ignored.rs").write_text("// interrupted\n")
+                (workspace / ".git" / "index.lock").touch()
+                now += 91
+
+        monkeypatch.setattr(runner, "get_agent", lambda *_: FakeAgentBinary(edit))
+
+        def build(project: Path, **_: object) -> BuildResult:
+            dependency = (project / "src" / "ignored.rs").read_text()
+            ok = dependency == "// accepted dependency\n"
+            return BuildResult(ok=ok, exit_code=0 if ok else 1)
+
+        monkeypatch.setattr(cargo, "build", build)
+        first_site = ONE_SITE["occurrences"][0]
+        two_sites = {"occurrences": [first_site, {**first_site, "span": 82}]}
+        reports = envelope.reports(CLEAN, two_sites, ONE_SITE)
+        envelope.write(
+            timeout_s=100,
+            config={
+                "tools": ["axm-violation", "ptr-offset"],
+                "axm_replay": reports[:1],
+                "ptr_offset_replay": reports[1:],
+            },
+        )
+
+        assert envelope.run() == 0
+        assert attempts == repairs + 1
+        result = envelope.result()
+        assert result.metadata["stop_reason"] == "time_budget"
+        if repairs:
+            assert result.status == "success"
+            assert result.outputs.rust_project == envelope.rust_out
+            assert (envelope.rust_out / "src" / "lib.rs").read_text() == "// accepted\n"
+            assert not (envelope.rust_out / "src" / "unfinished.rs").exists()
+            assert not (envelope.rust_out / "src" / "unused.rs").exists()
+            assert not (envelope.rust_out / ".git" / "index.lock").exists()
+            assert build(envelope.rust_out).ok
+            assert result.metrics["iterations"] == 1
+            assert result.metrics["remaining_occurrences"] is None
+            assert result.metrics["repaired_all"] is False
+            assert result.metadata["unmeasured_tools"] == ["axm-violation"]
+            assert result.metrics["occurrences_by_tool"] == {
+                "axm-violation": {"baseline": 0, "remaining": None},
+                "ptr-offset": {"baseline": 2, "remaining": 1},
+            }
+        else:
+            assert result.status == "skipped"
+            assert result.outputs.rust_project is None
+            assert not envelope.rust_out.exists()
+        assert (envelope.source / "src" / "lib.rs").read_text() == "// original\n"
+        assert (
+            envelope.source / "src" / "ignored.rs"
+        ).read_text() == "// ignored input\n"
+        assert not list(envelope.workdir.iterdir())
+
+    def test_the_launch_deadline_accounts_for_startup(
+        self, envelope: Envelope, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PROCTOR_STAGE_DEADLINE_MONOTONIC", str(time.monotonic()))
+        envelope.write(timeout_s=3600, config={"replay": envelope.reports(CLEAN)})
+
+        assert envelope.run() == 0
+        result = envelope.result()
+        assert result.status == "skipped"
+        assert result.metadata["stop_reason"] == "time_budget"
+        assert not envelope.rust_out.exists()
+
+
 class TestFailure:
     def test_an_unreadable_envelope_still_produces_one(
         self, envelope: Envelope
@@ -458,7 +559,7 @@ class TestNoFail:
         monkeypatch: pytest.MonkeyPatch,
         cleanup_fails: bool,
     ) -> None:
-        def stopped(*_: Any) -> None:
+        def stopped(*_: Any, **__: Any) -> None:
             raise Terminated("received SIGTERM")
 
         original_iterdir = Path.iterdir

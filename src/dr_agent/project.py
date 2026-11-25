@@ -7,7 +7,7 @@ import shutil
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from dr_agent.command import run_command
+from dr_agent.command import remaining_work_time, run_command
 
 logger = logging.getLogger(__name__)
 
@@ -54,11 +54,17 @@ def stage_copy(source: Path, destination: Path, *, keep_history: bool = False) -
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     excluded = _EXCLUDED_WITH_HISTORY if keep_history else _EXCLUDED_FROM_COPY
+
+    def copy_file(src: str, dst: str) -> str:
+        remaining_work_time()
+        return shutil.copy2(src, dst)
+
     shutil.copytree(
         source,
         destination,
         symlinks=False,
         ignore=_copy_ignore(excluded),
+        copy_function=copy_file,
         dirs_exist_ok=True,
     )
     if keep_history:

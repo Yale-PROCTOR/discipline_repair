@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from dr_agent.command import run_command
+from dr_agent.command import TimeBudgetExceeded, limit_commands, run_command
 
 
 def python(code: str) -> list[str]:
@@ -134,6 +134,17 @@ class TestTheProcessGroup:
         )
         assert result.timed_out
         assert gone(int(pid_file.read_text()))
+
+    def test_the_stage_budget_interrupts_the_command_and_its_children(
+        self, tmp_path: Path
+    ) -> None:
+        pid_file = tmp_path / "grandchild.pid"
+        with limit_commands(time.monotonic() + 1), pytest.raises(TimeBudgetExceeded):
+            run_command(
+                spawning(pid_file, then="import time; time.sleep(60)"), timeout_s=30
+            )
+        assert gone(int(pid_file.read_text()))
+        assert run_command(python("print('done')")).ok
 
     def test_a_leftover_neither_delays_the_result_nor_survives(
         self, tmp_path: Path

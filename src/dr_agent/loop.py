@@ -13,6 +13,7 @@ from dr_agent import cargo
 from dr_agent import project as project_ops
 from dr_agent.agents.base import AgentBinary
 from dr_agent.artifacts import RunArtifacts
+from dr_agent.command import TimeBudgetExceeded, limit_commands, remaining_work_time
 from dr_agent.config import RunConfig
 from dr_agent.gate import evaluate
 from dr_agent.instrument import InstrumentationError
@@ -77,6 +78,7 @@ def run_repair(
     agent: AgentBinary,
     tests: TestRunner,
     artifacts: RunArtifacts | None = None,
+    deadline: float | None = None,
 ) -> RunResult:
     """Repair discipline violations in the configured project using active tools
     sequentially.
@@ -92,40 +94,68 @@ def run_repair(
             shutil.rmtree(workspace, ignore_errors=True)
         start: str | None = None
         delivered = False
+        replay_complete = not config.resume
+        replay_ready = False
+        accepted = _AcceptedTree(staging) if deadline is not None else None
         try:
-            workspace = project_ops.prepare_workspace(config.rust_project, workspace)
-            checkpoints_enabled = project_ops.init_checkpoint(workspace)
-            if checkpoints_enabled:
-                start = project_ops.head(workspace)
-            else:
-                logger.warning(
-                    "proceeding without checkpoints; rejected attempts will persist"
+            with limit_commands(deadline):
+                remaining_work_time()
+                workspace = project_ops.prepare_workspace(
+                    config.rust_project, workspace
                 )
+                checkpoints_enabled = project_ops.init_checkpoint(workspace)
+                if checkpoints_enabled:
+                    start = project_ops.head(workspace)
+                else:
+                    logger.warning(
+                        "proceeding without checkpoints; rejected attempts will persist"
+                    )
 
-            resumed = Resumed()
-            if config.resume:
-                resumed = _resume(
+                resumed = Resumed()
+                if config.resume:
+                    resumed = _resume(
+                        config,
+                        workspace,
+                        tools=tools,
+                        artifacts=artifacts,
+                        checkpoints_enabled=checkpoints_enabled,
+                    )
+                    replay_complete = True
+                    if accepted is not None and resumed.repairs:
+                        # The recorded diffs may not contain ignored files from
+                        # the original workspace. Check the replayed tree itself.
+                        build = cargo.build(workspace, timeout_s=config.build_timeout_s)
+                        if not build.ok:
+                            raise ResumeError("replayed repairs failed to build")
+                        if tests.run(workspace).blocks_acceptance:
+                            raise ResumeError("replayed repairs failed the test oracle")
+                        try:
+                            accepted.save(workspace, agent)
+                        except TimeBudgetExceeded:
+                            # Replay finished, and the cutoff prevents new edits.
+                            replay_ready = True
+
+                passes, time_budget_exhausted = _run_rounds(
                     config,
                     workspace,
                     tools=tools,
+                    agent=agent,
+                    tests=tests,
                     artifacts=artifacts,
                     checkpoints_enabled=checkpoints_enabled,
+                    resumed=resumed,
+                    accepted=accepted,
                 )
 
-            passes = _run_rounds(
-                config,
-                workspace,
-                tools=tools,
-                agent=agent,
-                tests=tests,
-                artifacts=artifacts,
-                checkpoints_enabled=checkpoints_enabled,
-                resumed=resumed,
-            )
-            # Each tool's first baseline, and the report of its last pass: no repair
-            # was accepted after it, so it is a count of the delivered code.
             first = {p.slot: p.result for p in reversed(passes)}
-            last = {p.slot: p.result for p in passes}
+            measurements = {p.slot: p.result.final for p in passes}
+            if time_budget_exhausted:
+                # Only the accepted attempt's report measures the saved tree.
+                measurement = accepted.measurement if accepted is not None else None
+                measurements = dict([measurement]) if measurement is not None else {}
+            unmeasured_tools = tuple(
+                tool.name for slot, tool in enumerate(tools) if slot not in measurements
+            )
             combined_baseline = InstrumentationReport(
                 occurrences=tuple(
                     site
@@ -136,8 +166,8 @@ def run_repair(
             combined_final = InstrumentationReport(
                 occurrences=tuple(
                     site
-                    for slot in sorted(last)
-                    for site in last[slot].final.occurrences
+                    for slot in sorted(measurements)
+                    for site in measurements[slot].occurrences
                 )
             )
             unrepaired = {
@@ -146,8 +176,13 @@ def run_repair(
                 for title in ledger.abandoned.values()
             }
 
-            agent.teardown_workspace(workspace)
-            project_ops.deliver(workspace, config.output)
+            if not time_budget_exhausted or replay_ready:
+                agent.teardown_workspace(workspace)
+                project_ops.deliver(workspace, config.output)
+            elif accepted is not None and accepted.path is not None:
+                accepted.publish(config.output)
+            else:
+                raise TimeBudgetExceeded
             delivered = True
 
             return RunResult(
@@ -157,9 +192,16 @@ def run_repair(
                 iterations=tuple(record for p in passes for record in p.iterations),
                 unrepaired=tuple(sorted(unrepaired)),
                 resumed=resumed.summary() if config.resume else None,
+                time_budget_exhausted=time_budget_exhausted,
+                unmeasured_tools=unmeasured_tools,
             )
         finally:
-            if not delivered and start is not None and artifacts is not None:
+            if (
+                not delivered
+                and replay_complete
+                and start is not None
+                and artifacts is not None
+            ):
                 harness = {
                     *agent.workspace_files,
                     *(path for tool in tools for path in tool.workspace_files),
@@ -170,6 +212,52 @@ def run_repair(
                 agent.teardown_workspace(workspace)
             if workspace.exists():
                 shutil.rmtree(workspace, ignore_errors=True)
+            if accepted is not None and accepted.path is not None:
+                shutil.rmtree(accepted.path, ignore_errors=True)
+
+
+@dataclass
+class _AcceptedTree:
+    """The latest publishable tree, including any ignored files the gate saw."""
+
+    staging: Path
+    path: Path | None = None
+    measurement: tuple[int, InstrumentationReport] | None = None
+
+    def save(
+        self,
+        workspace: Path,
+        agent: AgentBinary,
+        tool: DisciplineTool | None = None,
+        *,
+        measurement: tuple[int, InstrumentationReport] | None = None,
+    ) -> None:
+        remaining_work_time()
+        new = Path(tempfile.mkdtemp(prefix="dr-accepted-", dir=self.staging))
+        try:
+            project_ops.stage_copy(workspace, new, keep_history=True)
+            if tool is not None:
+                tool.teardown_workspace(new)
+            agent.teardown_workspace(new)
+            remaining_work_time()
+        except BaseException:
+            shutil.rmtree(new, ignore_errors=True)
+            raise
+
+        previous = self.path
+        self.path = new
+        self.measurement = measurement
+        if previous is not None:
+            shutil.rmtree(previous, ignore_errors=True)
+
+    def publish(self, destination: Path) -> None:
+        assert self.path is not None
+        project_ops.check_destination(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            destination.rmdir()
+        shutil.move(self.path, destination)
+        self.path = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +270,7 @@ class _Pass:
     iterations: tuple[IterationRecord, ...] = ()
     repairs: int = 0
     """Accepted repairs: any changes the code every other tool last measured."""
+    time_budget_exhausted: bool = False
 
 
 def _run_rounds(
@@ -194,7 +283,8 @@ def _run_rounds(
     artifacts: RunArtifacts | None,
     checkpoints_enabled: bool,
     resumed: Resumed,
-) -> list[_Pass]:
+    accepted: _AcceptedTree | None,
+) -> tuple[list[_Pass], bool]:
     """Run the tools in rounds until no repair leaves another tool's count stale.
 
     The first round runs every tool in order.  A repair a pass accepts changes the
@@ -233,6 +323,7 @@ def _run_rounds(
                 repairs=recorded.repairs,
             )
         elif repair:
+            remaining_work_time()
             logger.info("pass %d: running discipline tool %s", position, tool.name)
             finished = _iterate(
                 config,
@@ -245,9 +336,11 @@ def _run_rounds(
                 slot=slot,
                 position=position,
                 ledger=ledger,
+                accepted=accepted,
                 recorded=recorded,
             )
         else:
+            remaining_work_time()
             finished = _measure(
                 workspace, tool=tool, artifacts=artifacts, slot=slot, position=position
             )
@@ -255,17 +348,22 @@ def _run_rounds(
         if finished.repairs:
             current.clear()
         current.add(slot)
+        if finished.time_budget_exhausted:
+            raise TimeBudgetExceeded
 
-    for round_number in range(1, config.max_rounds + 1):
+    try:
+        for round_number in range(1, config.max_rounds + 1):
+            for slot, tool in enumerate(tools):
+                if round_number == 1 or slot not in current:
+                    run(slot, tool, repair=True)
+            if len(current) == len(tools):
+                break
         for slot, tool in enumerate(tools):
-            if round_number == 1 or slot not in current:
-                run(slot, tool, repair=True)
-        if len(current) == len(tools):
-            break
-    for slot, tool in enumerate(tools):
-        if slot not in current:
-            run(slot, tool, repair=False)
-    return done
+            if slot not in current:
+                run(slot, tool, repair=False)
+    except TimeBudgetExceeded:
+        return done, True
+    return done, False
 
 
 def _measure(
@@ -316,8 +414,6 @@ def _resume(
     """Rebuild the stopped run whose evidence `artifacts` holds, in `workspace`."""
     if artifacts is None or not checkpoints_enabled:
         raise ResumeError("resuming needs the run's evidence and checkpoints")
-    # Whatever this run ends with, the stopped run's patch no longer describes it.
-    artifacts.path(ACCEPTED_FILE).unlink(missing_ok=True)
     resumed = resume(
         workspace,
         artifacts,
@@ -325,6 +421,8 @@ def _resume(
         max_attempts=config.max_attempts_per_target,
         repair_message=REPAIR_CHECKPOINT,
     )
+    # Only discard the previous recovery patch after all its work is replayed.
+    artifacts.path(ACCEPTED_FILE).unlink(missing_ok=True)
     logger.info(
         "resuming after %d iteration(s): %d accepted repair(s) replayed",
         resumed.iterations,
@@ -397,6 +495,7 @@ def _iterate(
     slot: int,
     position: int,
     ledger: Ledger,
+    accepted: _AcceptedTree | None,
     recorded: PassRecord | None = None,
 ) -> _Pass:
     """Run the `position`-th pass of the run, `tool`'s, with what the tool
@@ -416,7 +515,9 @@ def _iterate(
             oracle.detail,
         )
     if checkpoints_enabled:
-        project_ops.checkpoint(workspace, f"dr-agent setup {tool.name}")
+        saved = project_ops.checkpoint(workspace, f"dr-agent setup {tool.name}")
+        if not saved and accepted is not None:
+            raise project_ops.WorkspaceError("cannot checkpoint the repair setup")
     protected = (
         *tool.workspace_files,
         *agent.workspace_files,
@@ -454,181 +555,201 @@ def _iterate(
 
     iterations: list[IterationRecord] = []
 
-    for attempt_count in itertools.count(1):
-        if current.is_clean:
-            logger.info("[%s] no occurrences remain; stopping", tool.name)
-            break
+    time_budget_exhausted = False
+    try:
+        for attempt_count in itertools.count(1):
+            remaining_work_time()
+            if current.is_clean:
+                logger.info("[%s] no occurrences remain; stopping", tool.name)
+                break
 
-        own = tool.targets(current, scope=scope)
-        target = select_target(
-            build_targets(current, scope=scope, own=own), exclude=ledger.abandoned
-        )
-        if target is None:
-            logger.info(
-                "[%s] every remaining target has been abandoned; stopping",
-                tool.name,
+            own = tool.targets(current, scope=scope)
+            target = select_target(
+                build_targets(current, scope=scope, own=own), exclude=ledger.abandoned
             )
-            break
-
-        index = attempts_before + attempt_count
-        attempt = ledger.attempt(target.label)
-        logger.info(
-            "[%s] iteration %d: %s (attempt %d)",
-            tool.name,
-            index,
-            target.title,
-            attempt,
-        )
-
-        prompt = render_repair_prompt(
-            target,
-            report=current,
-            workspace=workspace,
-            attempt=attempt,
-            instructions=tool.instructions,
-            verification_cmd=tool.verification_command(target),
-            guidance=tool.target_guidance(target),
-            previous=ledger.rejected.get(target.label),
-        )
-        # Written before the agent runs, so an attempt cut short by a kill still
-        # has its prompt and the transcript streamed so far.
-        where = f"{evidence}/{index:02d}"
-        transcript: Path | None = None
-        if artifacts is not None:
-            artifacts.write_model(
-                f"{where}/{TARGET_FILE}",
-                IterationTarget(
-                    tool=tool.name,
-                    label=target.label,
-                    title=target.title,
-                    attempt=attempt,
-                ),
-            )
-            artifacts.write(f"{where}/prompt.md", prompt)
-            transcript = artifacts.path(f"{where}/agent.jsonl")
-        # The files the prompt points to: the sites, too many to inline, and on a
-        # retry the rejected attempt.  Kept beside the prompt in the artifacts.
-        files = {SITES_FILE: render_sites(current, target)}
-        if target.label in ledger.rejected:
-            files.update(ledger.rejected[target.label].files())
-        for name, content in files.items():
-            (workspace / name).parent.mkdir(parents=True, exist_ok=True)
-            (workspace / name).write_text(content, encoding="utf-8")
-            if artifacts is not None:
-                relative = Path(name).relative_to(PROMPTS_DIR).as_posix()
-                artifacts.write(f"{where}/{relative}", content)
-        try:
-            agent_run = agent.run(
-                prompt, workspace, config.agent_timeout_s, transcript=transcript
-            )
-        finally:
-            shutil.rmtree(workspace / PROMPTS_DIR, ignore_errors=True)
-        logger.info(
-            "[%s] agent %s exited %d after %.0fs",
-            tool.name,
-            agent_run.binary,
-            agent_run.exit_code,
-            agent_run.duration_s,
-        )
-        integrity: list[str] = []
-        if checkpoints_enabled:
-            changed = project_ops.changed_files(workspace)
-            restored = project_ops.protected_among(changed, protected)
-            added = [
-                path
-                for path in project_ops.protected_among(changed, tests.vector_dirs)
-                if path not in restored
-            ]
-            if added:
-                integrity.append(
-                    "test oracle: added test vector(s): " + ", ".join(added)
-                )
-            if restored:
-                logger.warning(
-                    "[%s] restoring protected file(s) the agent changed: %s",
+            if target is None:
+                logger.info(
+                    "[%s] every remaining target has been abandoned; stopping",
                     tool.name,
-                    ", ".join(restored),
                 )
-                project_ops.restore(workspace, restored)
-                integrity.append(
-                    "workspace integrity: restored protected file(s): "
-                    + ", ".join(restored)
-                )
-        # Before the build, so the patch is the agent's work and nothing else.
-        patch = project_ops.diff(workspace) if checkpoints_enabled else ""
+                break
 
-        verdict, after = _assess(
-            config=config,
-            workspace=workspace,
-            tool=tool,
-            tests=tests,
-            before=current,
-            warnings=integrity,
-            evidence=_evidence(artifacts, f"{where}/{INSTRUMENT_DIR}"),
-        )
-
-        record = IterationRecord(
-            index=index,
-            tool=tool.name,
-            position=position,
-            target=target,
-            agent=agent_run,
-            verdict=verdict,
-        )
-        iterations.append(record)
-        if artifacts is not None:
-            _record_attempt(
-                artifacts,
-                where,
-                record,
-                patch=patch,
-                before=current,
-                after=after,
-            )
-
-        if verdict.accepted and after is not None:
+            index = attempts_before + attempt_count
+            attempt = ledger.attempt(target.label)
             logger.info(
-                "[%s] accepted: %d occurrence(s) before, %d after",
+                "[%s] iteration %d: %s (attempt %d)",
                 tool.name,
-                len(current.occurrences),
-                len(after.occurrences),
-            )
-            for note in verdict.warnings:
-                logger.warning("[%s] %s", tool.name, note)
-            current = after
-            ledger.accept(target.label)
-            if checkpoints_enabled:
-                project_ops.checkpoint(workspace, f"{REPAIR_CHECKPOINT}{target.title}")
-            continue
-
-        logger.info("[%s] rejected: %s", tool.name, "; ".join(verdict.reasons))
-        for note in verdict.warnings:
-            logger.warning("[%s] %s", tool.name, note)
-        previous = PreviousAttempt(
-            verdict=verdict,
-            patch=patch,
-            remaining=after,
-            start=current,
-            agent=agent_run,
-        )
-        if checkpoints_enabled:
-            project_ops.revert(workspace)
-        if ledger.reject(target.label, target.title, attempt, previous):
-            logger.warning(
-                "[%s] abandoning %s after %d attempt(s)",
-                tool.name,
+                index,
                 target.title,
                 attempt,
             )
 
-    tool.teardown_workspace(workspace)
-    agent.teardown_workspace(workspace)
-    if checkpoints_enabled:
-        project_ops.checkpoint(workspace, f"dr-agent teardown {tool.name}")
+            prompt = render_repair_prompt(
+                target,
+                report=current,
+                workspace=workspace,
+                attempt=attempt,
+                instructions=tool.instructions,
+                verification_cmd=tool.verification_command(target),
+                guidance=tool.target_guidance(target),
+                previous=ledger.rejected.get(target.label),
+            )
+            # Written before the agent runs, so an attempt cut short by a kill still
+            # has its prompt and the transcript streamed so far.
+            where = f"{evidence}/{index:02d}"
+            transcript: Path | None = None
+            if artifacts is not None:
+                artifacts.write_model(
+                    f"{where}/{TARGET_FILE}",
+                    IterationTarget(
+                        tool=tool.name,
+                        label=target.label,
+                        title=target.title,
+                        attempt=attempt,
+                    ),
+                )
+                artifacts.write(f"{where}/prompt.md", prompt)
+                transcript = artifacts.path(f"{where}/agent.jsonl")
+            # The files the prompt points to: the sites, too many to inline, and on a
+            # retry the rejected attempt.  Kept beside the prompt in the artifacts.
+            files = {SITES_FILE: render_sites(current, target)}
+            if target.label in ledger.rejected:
+                files.update(ledger.rejected[target.label].files())
+            for name, content in files.items():
+                (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+                (workspace / name).write_text(content, encoding="utf-8")
+                if artifacts is not None:
+                    relative = Path(name).relative_to(PROMPTS_DIR).as_posix()
+                    artifacts.write(f"{where}/{relative}", content)
+            try:
+                agent_run = agent.run(
+                    prompt, workspace, config.agent_timeout_s, transcript=transcript
+                )
+            finally:
+                shutil.rmtree(workspace / PROMPTS_DIR, ignore_errors=True)
+            logger.info(
+                "[%s] agent %s exited %d after %.0fs",
+                tool.name,
+                agent_run.binary,
+                agent_run.exit_code,
+                agent_run.duration_s,
+            )
+            integrity: list[str] = []
+            if checkpoints_enabled:
+                changed = project_ops.changed_files(workspace)
+                restored = project_ops.protected_among(changed, protected)
+                added = [
+                    path
+                    for path in project_ops.protected_among(changed, tests.vector_dirs)
+                    if path not in restored
+                ]
+                if added:
+                    integrity.append(
+                        "test oracle: added test vector(s): " + ", ".join(added)
+                    )
+                if restored:
+                    logger.warning(
+                        "[%s] restoring protected file(s) the agent changed: %s",
+                        tool.name,
+                        ", ".join(restored),
+                    )
+                    project_ops.restore(workspace, restored)
+                    integrity.append(
+                        "workspace integrity: restored protected file(s): "
+                        + ", ".join(restored)
+                    )
+            # Before the build, so the patch is the agent's work and nothing else.
+            patch = project_ops.diff(workspace) if checkpoints_enabled else ""
 
-    if artifacts is not None:
+            verdict, after = _assess(
+                config=config,
+                workspace=workspace,
+                tool=tool,
+                tests=tests,
+                before=current,
+                warnings=integrity,
+                evidence=_evidence(artifacts, f"{where}/{INSTRUMENT_DIR}"),
+            )
+            remaining_work_time()
+
+            if checkpoints_enabled:
+                if verdict.accepted and after is not None:
+                    saved = project_ops.checkpoint(
+                        workspace, f"{REPAIR_CHECKPOINT}{target.title}"
+                    )
+                else:
+                    saved = project_ops.revert(workspace)
+                if not saved and accepted is not None:
+                    raise project_ops.WorkspaceError(
+                        "cannot finalize the repair checkpoint"
+                    )
+            if verdict.accepted and after is not None and accepted is not None:
+                accepted.save(workspace, agent, tool, measurement=(slot, after))
+
+            record = IterationRecord(
+                index=index,
+                tool=tool.name,
+                position=position,
+                target=target,
+                agent=agent_run,
+                verdict=verdict,
+            )
+            iterations.append(record)
+            if artifacts is not None:
+                _record_attempt(
+                    artifacts,
+                    where,
+                    record,
+                    patch=patch,
+                    before=current,
+                    after=after,
+                )
+
+            if verdict.accepted and after is not None:
+                logger.info(
+                    "[%s] accepted: %d occurrence(s) before, %d after",
+                    tool.name,
+                    len(current.occurrences),
+                    len(after.occurrences),
+                )
+                for note in verdict.warnings:
+                    logger.warning("[%s] %s", tool.name, note)
+                current = after
+                ledger.accept(target.label)
+                continue
+
+            logger.info("[%s] rejected: %s", tool.name, "; ".join(verdict.reasons))
+            for note in verdict.warnings:
+                logger.warning("[%s] %s", tool.name, note)
+            previous = PreviousAttempt(
+                verdict=verdict,
+                patch=patch,
+                remaining=after,
+                start=current,
+                agent=agent_run,
+            )
+            if ledger.reject(target.label, target.title, attempt, previous):
+                logger.warning(
+                    "[%s] abandoning %s after %d attempt(s)",
+                    tool.name,
+                    target.title,
+                    attempt,
+                )
+    except TimeBudgetExceeded:
+        time_budget_exhausted = True
+
+    if not time_budget_exhausted:
+        tool.teardown_workspace(workspace)
+        agent.teardown_workspace(workspace)
+        if checkpoints_enabled:
+            try:
+                project_ops.checkpoint(workspace, f"dr-agent teardown {tool.name}")
+            except TimeBudgetExceeded:
+                time_budget_exhausted = True
+
+    if artifacts is not None and not time_budget_exhausted:
         artifacts.write_model(f"{evidence}/{FINAL_FILE}", current)
-    accepted = sum(
+    repairs = sum(
         1 for record in iterations if record.verdict and record.verdict.accepted
     )
     return _Pass(
@@ -641,7 +762,8 @@ def _iterate(
             unrepaired=tuple(sorted(ledger.abandoned.values())),
         ),
         iterations=tuple(iterations),
-        repairs=accepted + (recorded.repairs if recorded is not None else 0),
+        repairs=repairs + (recorded.repairs if recorded is not None else 0),
+        time_budget_exhausted=time_budget_exhausted,
     )
 
 
